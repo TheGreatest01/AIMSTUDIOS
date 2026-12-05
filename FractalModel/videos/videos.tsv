@@ -1,0 +1,76 @@
+n	part	youtube_id	title	lesson_url	teaches
+1	Core course	NqSbvqDKML0	The Only Points of Interest That Actually Matter For Trading	https://ttrades.com/the-only-points-of-interest-that-actually-matter-for-trading/	POI priority: FVG, then swing high/low, then CISD
+2	Core course	U8xH2dEgH5A	Liquidity: Buyside & Sellside - ICT Concepts	https://ttrades.com/understanding-liquidity-buy-side-sell-side-and-swing-points/	Swing points, buy/sell-side liquidity, PDH/PDL, PWH/PWL
+3	Core course	ZVUDpCyvxfQ	Understanding Fair Value Gaps (FVG) - ICT Concepts	https://ttrades.com/understanding-fair-value-gaps/	FVG, consequent encroachment, invalidation, inversion
+4	Core course	DMUiDBnTYc8	Order Blocks Simplified - ICT Concepts	https://ttrades.com/order-blocks-simplified/	Order blocks, mean threshold, stop choices
+5	Core course	CHIK5oBRKiw	Change In State Of Delivery [CISD] - Orderblock Formation - ICT Concepts	https://ttrades.com/understanding-the-change-in-state-of-delivery-cisd/	CISD: close through the opening price of the opposing series
+6	Core course	IPZjNI1B5a0	You Are Using Discount and Premium Wrong! - EQ For Expansions	https://ttrades.com/using-equilibrium-in-continuations/	EQ for expansions: upper half bullish, lower half bearish
+7	Core course	LKNQDAdId4s	Master Candlestick Wicks - The Key To Catching Reversals	https://ttrades.com/mastering-candlestick-wicks-the-key-to-catching-reversals/	Wick 50% rule, V-shaped reversals
+8	Core course	-ocfPuD_oqE	How To Use SMT Divergence - TTrades Fractal Model	https://ttrades.com/how-to-use-smt-divergence-ttrades-fractal-model/	Reversal SMT (C1 to C2), continuation SMT (C2 to C3)
+9	Core course	ZAEgtvsD-qQ	Using PSP to Confirm Swing Points (TTFM)	https://ttrades.com/using-psp-to-confirm-swing-points-ttfm/	PSP: correlated candles close different colours
+10	Core course	upHS7SDL9kg	Targets Using Projections - The Fractal Model	https://ttrades.com/understanding-projections-in-the-fractal-model-a-complete-guide/	Projections -1, -2, -2.5, -4, -4.5 off the manipulation leg
+11	Core course	tyoxl1l-6iI	Candle 2 Closure: The Foundation of TTrades Fractal Model	https://ttrades.com/understanding-candle-2-closures-within-the-fractal-model/	C2 closure: sweep and close back inside, at a POI
+12	Core course	qdQYhePcvGE	TTrades Fractal Model - Trading Candle 3	https://ttrades.com/how-to-trade-candle-3-in-the-fractal-model/	Small C2 wick: trade C2. Large wick: wait for C3
+13	Core course	5fnFOh5YuM0	TTrades Fractal Model - Trading Candle 4	https://ttrades.com/ttrades-fractal-model-candle-4/	C4 forms its wick in the upper/lower half of C3
+14	Core course	vn1RYjhJUnQ	Validating Swing Points Using Lower Timeframe Confirmation (CISD)	https://ttrades.com/how-change-in-the-state-of-delivery-cisd-confirms-swing-points/	A swing is valid only with HTF closure + LTF CISD
+15	Core course	ubCe509_JLY	Timeframe Alignment: How To Align Timeframes For Expansion	https://ttrades.com/timeframe-alignment-how-to-align-higher-and-lower-time-frames-for-precision-entries/	Bias / structure / entry timeframe pairs
+16	Core course	SF61vCsBl1A	TTrades Ideal Formation - High Probability Swing Points	https://ttrades.com/ttrades-ideal-formation-high-probability-swing-points/	Ideal formation: the closure itself makes a protected swing
+17	Core course	-wr4xATE37g	Protected Swings – Understanding Trend and Invalidations	https://ttrades.com/protected-swings-understanding-trends-and-invalidations/	Protected swings: definition, invalidation, trend
+18	Core course	Vo2n47RjjMo	Intracandle CISD (IC-CISD) - Improve Your Entries	https://ttrades.com/intracandle-cisd-ic-cisd-improve-your-entries/	IC-CISD: CISD inside the HTF candle confirms its wick
+19	Core course	RX8vtP3PLYk	Let The Wick Form, Trade The Body (Stop Getting Stopped Out)	https://ttrades.com/let-the-wick-form-trade-the-body-stop-getting-stopped-out/	Let the wick form, trade the body
+20	Core course	JHVaSKtE1Ys	Stop Losses in Trading: Know When You're Wrong	https://ttrades.com/stop-loss-mastery-using-protected-swings-for-precise-invalidations/	Stops at the protected swing; body stops
+21	Core course	CKltGYiesHA	Quit Moving Your Stop Loss Before You Know This (Trailing Stop Loss)	https://ttrades.com/quit-moving-your-stop-loss-before-you-know-this-trailing-stop-loss/	Trail only to a new protected swing
+22	Core course	A4NasIa371c	How to Set Price Targets Using the Fractal Model	https://ttrades.com/how-to-set-price-targets-using-the-fractal-model/	Targets: untouched HTF swing highs/lows, partials + runner
+23	Core course	g3oDYq4P9ZE	ICT Daily Bias - The Only Video You Will Ever Need!	https://ttrades.com/ict-daily-bias-most-simple-mechanical-framework/	PDH/PDL bias, failure to displace, next-day model
+24	Core course	-KKuZb5Z5aU	Easy Daily Bias - Mechanical Framework	https://ttrades.com/easy-daily-bias-a-mechanical-trading-framework/	Reversal day vs continuation day framework
+25	Core course	Kf4c41_qO1s	Higher Timeframe Analysis For Trading - Aligning Expansion Candles	https://ttrades.com/aligning-candles-for-expansion-how-true-trends-actually-form/	Expansion candles aligned across timeframes
+26	Core course	sIcsLFSNoXM	Open High Low Close - Understanding Candlesticks	https://ttrades.com/understanding-candles-open-high-low-close/	Directional, reversal and indecision candles
+27	Core course	SlWxhzhLo3A	Wick Size Matters: The Key to Understanding Reversal and Expansion Candles	https://ttrades.com/understanding-wick-sizes-reversals-and-expansion-candles-in-price-action/	Wick size sets targets: expansion vs return to open
+28	Core course	Mo9QMtotQyo	Intraday Reversals : How to Confirm High or Low of Day (Daily Profile)	https://ttrades.com/intraday-reversals-how-to-confirm-high-or-low-of-day-daily-profile/	Confirm high/low of day by session
+29	Core course	HbOeD_JVens	Which Swing Highs and Lows Matter in Trading? (Relevant Swings)	https://ttrades.com/relevant-swings-which-swing-highs-and-lows-matter-in-trading/	Relevant vs failure swings, 3-candle HTF lookback
+30	Core course	jKuXaC84Qx4	Trading the Invalidation of Daily Bias	https://ttrades.com/trading-the-invalidation-of-daily-bias/	Only two tradable invalidations: opposing setup, EQ lost
+31	Core course	WFqLwOp2pXw	How To Trade Consolidation - Phases Of Price	https://ttrades.com/phases-of-price-part-1-how-to-trade-consolidations-for-high-probability-setups/	Phases 1: consolidation
+32	Core course	4Gm8p6O7Ebs	How To Trade Expansion - Phases Of Price	https://ttrades.com/phases-of-price-part-2-mastering-expansion-for-strong-trend-trades/	Phases 2: expansion
+33	Core course	F0G31iLVpVg	How To Trade Retracement - Phases Of Price	https://ttrades.com/phases-of-price-part-3-mastering-retracements-for-high-probability-setups/	Phases 3: retracement
+34	Core course	VD4xb9VfMHA	How To Trade Reversal - Phases Of Price	https://ttrades.com/phases-of-price-part-4-mastering-reversals-for-high-probability-setups/	Phases 4: reversal (expansion met with expansion)
+35	Core course	8BWkRGhuj1k	The Phases of Price Action: A Blueprint for Market Movement	https://ttrades.com/phases-of-price-part-5-how-to-blend-expansion-retracement-consolidation-reversal/	Phases 5: blending the phases
+36	Core course	v1X8UMWgWmI	Best Trading Strategy for 2026 - TTFM	https://ttrades.com/best-trading-strategy-for-2026-ttfm/	Daily / 4H / 15m model for beginners
+37	Core course	FgP2lc9nneM	The Best Timeframe for TTrades Fractal Model (Simple)	https://ttrades.com/the-best-timeframes-for-ttrades-fractal-model-simple/	Favourite pairing: daily bias, 4H swing, 15m entry
+38	Core course	9AL41xON3hA	The Only Trading Strategy You Need For 2026	https://ttrades.com/the-only-trading-strategy-you-need-for-2026/	Four steps: bias, POI, LTF CISD, continuation entry
+39	Core course	eywpZT3z6GQ	TTrades Scalping Model - Simple Day Trading Strategy	https://ttrades.com/ttrades-scalping-model-simple-day-trading-strategy/	Scalping: hourly bias, 15m swing, 1m entry
+40	Core course	9BY-MQRNy-Y	TTrades Swing Trading Model - Simple Strategy	https://ttrades.com/ttrades-swing-trading-model-simple-strategy/	Swing trading: weekly, daily, hourly/4H
+41	Core course	yH4eYwUgdTY	Relative Strength & Weakness + SMT Divergence (Full Guide)	https://ttrades.com/relative-strength-weakness-smt-divergence-full-guide/	Pick the stronger/weaker correlated asset
+42	Core course	m4k_1pF5zFI	TTrades Fractal Model - Trading Candle 2	https://ttrades.com/how-to-trade-candle-2-ttrades-fractal-model/	Trading the C2 reversal candle itself
+43	Close the gaps in the core	MsuEQQl7L6s	Candle 3 Closure: TTrades Fractal Model	https://ttrades.com/candle-3-closure-a-complete-guide-to-identifying-continuations-and-reversals/	C3 closure rule (best watched right after #12)
+44	Close the gaps in the core	Q8JxhjQzZNk	How To Use Equilibrium (EQ) - TTrades Fractal Model	https://ttrades.com/how-to-use-equilibrium-eq-ttrades-fractal-model/	Which range to use for EQ: full candle or wick-to-close
+45	Close the gaps in the core	TNybDCtwBnc	TTrades Playbook | Fractal Model Fundamentals (TTFM)	https://ttrades.com/fractal-model-playbook-aligning-daily-hourly-and-5-minute-charts/	Daily / hourly / 5m playbook and candle numbering
+46	Close the gaps in the core	iEaMbuFZb24	Trade Like TTrades - Top Down Analysis	https://ttrades.com/mastering-top-down-analysis-aligning-multiple-timeframes-for-expansion-trading/	Top-down analysis
+47	Close the gaps in the core	IJcfC6wAPZU	Trade Continuations Using Order Blocks	https://ttrades.com/using-order-blocks-for-continuations/	Continuation order blocks
+48	Close the gaps in the core	PQiRV0JMhIQ	Why Your Continuations Fail (Order Blocks + CISD Explained)	https://ttrades.com/why-your-continuations-fail-order-blocks-cisd-explained/	Why continuations fail: consolidation, sweeps, targets met
+49	Close the gaps in the core	7eyu_1TFhm0	Stop Trading Reversals: Continuation Trading Strategy	https://ttrades.com/stop-trading-reversals-continuation-trading-strategy/	Let the reversal form, enter the continuation
+50	Close the gaps in the core	vMq1l8Zzzjw	Internal & External Liquidity Using the TTrades Fractal Model	https://ttrades.com/internal-external-liquidity-using-the-ttrades-fractal-model/	Internal (FVG) to external (swing) liquidity
+51	Close the gaps in the core	8yt3jn8L6O4	How to Trade Breakouts (Failure to Manipulate)	https://ttrades.com/how-to-trade-breakouts-failure-to-manipulate/	Failure to manipulate = breakout continuation
+52	Execution and trade management	qMQvqRn3oZU	When To Take Entries For Trading Expansions (Time & Range)	https://ttrades.com/when-to-take-entries-for-trading-expansions-time-range/	Enter early in the HTF candle, near its open
+53	Execution and trade management	xMFd_kfmIqI	Positional Entries - Enter Before The Expansion	https://ttrades.com/positional-entries-enter-before-the-expansion/	Positional entry at the HTF open
+54	Execution and trade management	cH97e2yqJmY	Market Order vs Limit Order: When to Use Each in Trading	https://ttrades.com/market-order-vs-limit-order-when-to-use-each-in-trading/	Market order if 2R is available, else limit or wait
+55	Execution and trade management	CerC0rE9Rp0	How to Have Better Stop Losses for Trading (TTFM)	https://ttrades.com/how-to-have-better-stop-losses-for-trading-ttfm/	Body stop only if beyond 50% of the opposing run
+56	Execution and trade management	yb3Te7tiGRk	Understanding Dealing Ranges in Trading (Get Better Risk Reward)	https://ttrades.com/understanding-dealing-ranges-in-trading-get-better-risk-reward/	Dealing range: premium, discount, target
+57	Execution and trade management	3OIq9HmckH8	How to Use Average Daily Range (ADR) with PDH / PDL — No More Fakeouts	https://ttrades.com/how-to-use-average-daily-range-adr-with-pdh-pdl-no-more-fakeouts/	ADR left decides if PDH/PDL breaks continue
+58	Execution and trade management	9JfTGJd464Y	Using Time Based Exits For Trading Expansions (TTFM)	https://ttrades.com/using-time-based-exits-for-trading-expansions-ttfm/	Time-based exits at HTF candle closes
+59	Execution and trade management	MyjoKj5XaP4	When To Take Profit Using SMT	https://ttrades.com/when-to-take-profit-using-smt/	Exit when the correlated asset hits its target
+60	Sessions and complete models	FAKWJ-1NlLE	Trading The 4 Hour Power Of Three - OHLC / OLHC	https://ttrades.com/trading-the-4-hour-power-of-3-open-high-low-close-strategy/	4H power of three (OHLC / OLHC)
+61	Sessions and complete models	BgVkJf0kMo4	How to Trade Asia Using TTrades Fractal Model	https://ttrades.com/how-to-trade-asia-using-the-ttrades-fractal-model/	Asia: positional or 4H / 15m model
+62	Sessions and complete models	tUbrCewFdCU	How to Trade London Using TTrades Fractal Model	https://ttrades.com/how-to-trade-london-using-ttrades-fractal-model/	London: daily bias, 4H wick, 15m entry
+63	Sessions and complete models	5Be2jPftFFw	A Simple 3-Step Trading Model (Full Breakdown)	https://ttrades.com/a-simple-3-step-trading-model-full-breakdown/	Relevant swings + 7-hour daily profiles + NY entries
+64	Sessions and complete models	q3nauvjT3q0	Stop Overcomplicating Trading (Here's the Fix)	https://ttrades.com/stop-overcomplicating-trading-heres-the-fix/	Simplified daily / 4H / 15m alignment
+65	Sessions and complete models	cWDnzI3lpUk	How to Trade With a 9-5 Job (TTrades Fractal Model Explained)	https://ttrades.com/how-to-trade-with-a-9-5-job-ttrades-fractal-model-explained/	Weekly bias, daily swing, hourly entries
+66	Sessions and complete models	vAuxN-hcUcc	The Only Trading Strategy You Need For 2027	https://ttrades.com/the-only-trading-strategy-you-need-for-2027/	The capstone checklist (watch last in this part)
+67	Weekly profiles for daily bias	Qt7Ek4keMzs	Weekly Profile for Daily Bias - Classic Expansion	https://ttrades.com/weekly-profile-for-daily-bias-classic-expansion/	Classic expansion
+68	Weekly profiles for daily bias	-gyDd_E_qD4	Weekly Profile for Daily Bias - Midweek Reversal	https://ttrades.com/weekly-profile-for-daily-bias-midweek-reversal/	Midweek reversal
+69	Weekly profiles for daily bias	McJflkKuvrI	Weekly Profile for Daily Bias - Consolidation Reversal	https://ttrades.com/weekly-profile-for-daily-bias-consolidation-reversal/	Consolidation reversal
+70	Weekly profiles for daily bias	FvOUvQ7odiw	Weekly Profile for Daily Bias - Intraweek Reversal	https://ttrades.com/weekly-profile-for-daily-bias-intraweek-reversal/	Intraweek reversal
+71	Weekly profiles for daily bias	uPUNOi_R9fA	Weekly Profile for Daily Bias - Thursday Counter	https://ttrades.com/weekly-profile-for-daily-bias-thursday-counter/	Thursday counter
+72	Weekly profiles for daily bias	_CSO5Mf7CM8	Weekly Profile - TGIF Setup	https://ttrades.com/weekly-profile-tgif-setup/	TGIF
+73	Optional entry refinements	wik00c9_2nk	Reversal Sequence (TTRS) - How To Blend PD Arrays	https://ttrades.com/reversal-sequence-building-an-entry-model-for-trading/	Reversal sequence: purge, inversion, CISD, FVG, breaker
+74	Optional entry refinements	4jU547ocod4	TTrades Fractal Model + Inversion (Intraday Strategy)	https://ttrades.com/refining-entries-with-the-fractal-model-precision-with-1-minute-inversions/	1-minute inversion inside the T-Spot
+75	Optional entry refinements	FKTBkTzsmUA	How To Actually Trade Inversion Fair Value Gaps (IFVG)	https://ttrades.com/how-to-trade-inversion-fair-value-gaps/	Inversion FVGs in context

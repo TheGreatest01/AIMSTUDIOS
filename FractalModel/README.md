@@ -8,8 +8,14 @@ The full written guide is the Claude Doc **[The Fractal Model — Trading Guide 
 
 ## Install
 
+There are two files with the same engine:
+
+- **[`pine/AIM_Fractal_Model.pine`](pine/AIM_Fractal_Model.pine)** is the indicator. It draws the model, runs the status panel and fires alerts.
+- **[`pine/AIM_Fractal_Model_Strategy.pine`](pine/AIM_Fractal_Model_Strategy.pine)** is the strategy. It places the same trades as orders, so you can backtest them in TradingView's Strategy Tester or route them through a connected broker.
+  - It is generated from the indicator by [`tools/build_strategy.py`](tools/build_strategy.py). Don't edit it by hand.
+
 1. Open TradingView and the **Pine Editor**.
-2. Paste the contents of [`pine/AIM_Fractal_Model.pine`](pine/AIM_Fractal_Model.pine).
+2. Paste the contents of the file you want.
 3. Click **Save**, then **Add to chart**.
 4. Use one of the model pairings. With *Model pairing = Auto* the higher timeframe (HTF) is picked for you:
 
@@ -48,7 +54,11 @@ TTrades' session suggestions: use 5m → 1H in New York and 15m → 4H overnight
 | Orange dashed lines | Formation liquidity: the C1 and C0 highs (bullish) or lows (bearish) the expansion draws to |
 | Yellow line | SMT between C1 and C2 against the correlated market |
 | `PDH` `PDL` `PWH` `PWL` | Previous day/week highs and lows |
-| `Long/Short`, `SL`, `2R`, `runner` | The trade plan once the wick is confirmed (followed until it ends) |
+| `Asia H/L`, `London H/L`, `NY AM H/L`, `NY PM H/L` (dotted) | Session highs/lows: liquidity until taken (targets; a raid is a POI) |
+| Small shaded boxes in the T-Spot | Chart-timeframe FVGs inside the T-Spot: the PD array the wick should react from (*All* shows every FVG) |
+| `IFVG` | An opposing FVG inside the T-Spot was inverted (optional refined entry) |
+| `Long/Short … · 2 contracts`, `SL`, `2R`, `runner` | Each trade: entry with size, stop, first target and runner target (followed until it ends) |
+| `Add Long/Short …` | A scale-in on a new protected swing |
 
 ## The status panel: how to read it
 
@@ -70,9 +80,9 @@ The panel answers five questions every bar:
 | Now | `C3 1H: price reached the T-Spot 18131.00–18143.25 — the low (lower wick) may be forming` | The current stage of the model |
 | Waiting for | `A bullish CISD: a 5m close above 18138.50 (open of the down-close series into 18126.75). That confirms the wick (IC-CISD).` | The exact next event, with the exact price and time |
 | Invalidation | `Bias is wrong if a 1H close lands below EQ 18120.25, the C2 low 18101.00 is taken, or an opposing C2 with CISD forms.` | What ends the idea |
-| Trade | `Long 18140.25 · SL 18100.75 (swing) · 2R 18219.25 · PDH 18230.00 · projection 18262.50 · Order: Market ✓ (2R fits before PDH)` | Entry, stop, targets and order type |
-| Manage | `Take 50% at 2R; runner to liquidity/projection. Trail only to protected swings formed after the next 1H wick · time exit at 15:00` | Scaling, trailing, break-even and exits |
-| Levels | `ADR 120.50 · used 64%` · `PDH … PDL … PWH … PWL …` | Range left in the day |
+| Trade | `Long 18140.25 · 2 contracts · SL 18100.75 (swing) · 2R 18219.25 · runner PDH 18230.00`, then `Add Long 18166.00 · 1 contract …`, then `Why: wick CISD at T-Spot + FVG + London low raid · Order: Market ✓ (2R fits before PDH)` | Every open trade with its size, stop and targets, why it was taken and the order type |
+| Manage | `Take 50% at 2R; runner to liquidity/projection. Trail only to protected swings formed after the next 1H wick · add-ons used 1/2 · time-exit point at 15:00` · `Sizing: 1% risk = 500` | Scaling out and in, trailing, break-even, exits and the risk used |
+| Levels | `ADR 120.50 · used 64%` · `PDH … PDL … PWH … PWL …` · `Untaken session liquidity: London H … · NY AM L …` | Range left in the day and the liquidity still resting |
 | Session | `New York AM: confirm with a 5m/15m CISD or a 1H closure` | TTrades' session confirmation rule |
 | Last event | `14:25 C3 wick confirmed: bullish IC-CISD at 18138.50 (fast, in T-Spot, 40% of candle)` | The last thing that happened |
 
@@ -126,12 +136,40 @@ These are the mechanics behind every mark. The core ones (CISD level, CISD failu
 
 **IC-CISD / wick formed:** inside the expansion candle, a CISD in the bias direction whose protected extreme is that HTF candle's own low (high). A later CISD that protects a higher low is a *continuation* CISD.
 
+**Session liquidity**
+- Each session's high and low becomes liquidity when the session ends, and stays so until price trades through it. The defaults (New York time) are Asia 20:00–00:00, London 02:00–05:00, NY AM 08:30–11:00 and NY PM 13:30–16:00; all are inputs.
+- Untaken session levels are target candidates. A session level taken by the leg into a CISD makes that CISD's POI a "raid".
+
+**Chart-timeframe FVGs**
+- An FVG is three candles whose first and third wicks do not overlap.
+- A body close through its 50% (CE) invalidates it; a close through the far side inverts it (IFVG).
+- FVGs inside the T-Spot are listed as the PD array where the wick should react: a limit-order option, or wait for the CISD.
+
+**POI of the wick CISD:** the panel and the alert name where the protected extreme formed. The options are:
+- inside the T-Spot;
+- inside an FVG of the same direction;
+- a session high/low raid;
+- beyond PDL/PDH;
+- a raid of the previous HTF candle.
+
+*Wick CISD must form at a POI* turns this into a filter.
+
 **Entry**
 - Market entry on the close of the wick CISD, while:
   - the model is alive;
   - EQ has not been lost;
   - the candle is less than 75% complete.
 - *Order type:* market if 2R fits before the nearest liquidity target. Otherwise the panel gives the limit price that restores 2R, or says to wait for the next continuation.
+- *Optional refined entry* (*Entry trigger = CISD or inversion*): inside the T-Spot, price closes through an opposing FVG before the CISD prints. This is TTrades' 1-minute inversion. The stop goes under the wick's low.
+
+**Scaling in (add-ons)**
+- While the model holds, each new CISD in the bias direction that protects a **higher low** (lower high) than the open trades opens an add-on. It needs EQ held and the candle not yet too late.
+- The add-on's stop sits at its own protected swing. Add-ons are capped by *Max add-ons*.
+
+**Size**
+- Risk % of the account (the strategy uses current equity) over the stop distance, using the symbol's point value.
+- Futures are sized in whole contracts, forex in 1k units (shown as lots), crypto to 0.0001.
+- Add-ons risk a set % of the first trade's risk.
 
 **Stop**
 - *Swing* stop: beyond the protected extreme.
@@ -153,8 +191,12 @@ These are the mechanics behind every mark. The core ones (CISD level, CISD failu
 - Trail **only** to a protected swing that forms after the *next* HTF wick has been confirmed.
 - Break-even is allowed only when a protected swing forms at or beyond the entry.
 - Each new continuation CISD is flagged as an add-on.
-- A time-based exit is flagged at each HTF close.
+- A time-based exit is flagged at each HTF close. *Close open trades at the HTF close* makes it automatic.
 - *ADR used up* says to take profits.
+- With *Close trades when the bias is invalidated or flips* (the default), open trades are closed:
+  - when an HTF candle closes beyond EQ;
+  - when the C2 extreme is taken;
+  - when an opposing C2/C3 with CISD forms.
 
 **Invalidation:** only two kinds are tradable:
 - an opposing C2/C3 with CISD (the panel flags a bias flip);
@@ -169,7 +211,12 @@ Taking the C2 extreme also ends the model.
 - *Manipulation*: a raid is in progress.
 - *Reversal*: a valid swing against the prior expansion.
 
-**Bias timeframe:** the last completed bias candle (for example yesterday's daily candle) is classified the same way. Its swing is checked against the model-HTF candles inside it, for example the 1H CISD for a daily bias. The panel also tracks whether today respects its EQ.
+**Bias timeframe:** the last completed bias candle (for example yesterday's daily candle) is classified the same way. Its swing is checked on its own TTrades pair:
+- Daily → 1H, Weekly → 4H, Monthly → Daily, 4H → 15m, 1H → 5m;
+- that timeframe is rebuilt from chart bars, so a 15m chart still uses 1H CISDs for the daily;
+- only when the chart can't build that timeframe does the check fall back to the model HTF.
+
+The panel also tracks whether today respects the bias candle's EQ.
 
 **SMT / PSP:** confluence only, never a trigger.
 - **SMT:** the correlated market fails to take its C1 extreme while yours does (between C1 and C2).
@@ -183,7 +230,8 @@ Taking the C2 extreme also ends the model.
 | CISD | Which CISDs to show (Model / All / None), fast-CISD bar count, keep failed CISDs, search limit |
 | HTF candles, EQ and T-Spot | Live HTF candles (count, offset), separators, HTF open, EQ, T-Spot, raids, labels |
 | Targets and levels | Projections (and −4/−4.5), anchor (Bodies/Wicks), formation liquidity, PDH/PDL/PWH/PWL, ADR length |
-| Trade plan | Stop mode (Auto/Swing/Body), buffer in ticks, first target in R, partial %, the "too late" cut-off, draw plan |
+| Sessions and FVGs | Session levels on/off, the four session times, sessions kept, FVG display (T-Spot / All / None), FVGs tracked, POI filter |
+| Trade plan | Stop mode (Auto/Swing/Body), buffer in ticks, first target in R, partial %, the "too late" cut-off, draw plan, entry trigger, max add-ons, account size, risk %, add-on risk, bias exits, time exit |
 | SMT / PSP | Correlated market (Auto/Manual/Off) |
 | Panel and colours | Panel on/off, Full/Compact, position, text size, colours |
 | Alerts | One toggle per event family |
@@ -193,13 +241,49 @@ Taking the C2 extreme also ends the model.
 - **Any alert() function call** gives one message per bar with every event that happened, in plain words, plus the ticker and pairing.
 - **Fixed alerts** are available per event: `AIM FM · Wick CISD (entry)`, `C2 / C3 closure`, `HTF raid`, `Early C2 CISD`, `T-Spot entered` and `Invalidation`.
 
+## Strategy version (orders and backtesting)
+
+The strategy places exactly the trades the indicator plans:
+
+- a market entry on the close of the signal bar, sized by risk %;
+- two exits with the stop: the partial at the first target, and the runner at the runner target (or stop only when there is none);
+- when a new HTF wick is confirmed, both exits are re-sent with the trailed stop;
+- time, EQ and model-end exits close the trade at that bar's close.
+
+Set capital, commission and slippage in **Strategy properties**. A bias flip is only known at the HTF close, so that exit fills on the close of the first bar of the next HTF candle. To send live orders, connect a broker in TradingView, or create an alert on the strategy for webhooks.
+
+After changing the indicator, regenerate the strategy:
+
+```bash
+python FractalModel/tools/build_strategy.py
+```
+
+## Video transcripts (run on your computer)
+
+YouTube blocks cloud servers, so the videos were studied through TTrades' written lessons, PDFs and chart images. To add the spoken detail, fetch every transcript in watch order on your own computer:
+
+```bash
+pip install yt-dlp
+```
+
+```bash
+python FractalModel/tools/fetch_videos.py
+```
+
+- Transcripts are written to `videos/transcripts/` as `NN_<id>.md`, one timestamped paragraph per ~30 seconds.
+- `--frames` adds 3×3 frame contact sheets (needs ffmpeg).
+- `--only 1-12` fetches a subset.
+- `--browser chrome` uses your browser's YouTube sign-in if YouTube asks for one.
+
+The watch order is in [`videos/videos.tsv`](videos/videos.tsv). Push the transcripts folder and the guide and indicator can be checked against the spoken lessons.
+
 ## Limitations
 
 - HTF candles are rebuilt from chart bars so every extreme has an exact bar. This needs the chart timeframe to divide the HTF evenly; the standard pairings do. Very early bars on the chart have no history yet.
-- The bias-timeframe check uses model-HTF candles. On a 15m→4H model the daily swing is therefore confirmed by 4H closes, not 1H.
-- POI detection covers PD/PW raids, HTF FVGs, relevant swings and opposing candles. Session highs/lows and lower-timeframe FVGs are not scored.
-- The trade plan follows one trade at a time and is a teaching aid: it does not size positions or place orders.
-- The indicator was written and structurally checked outside TradingView. Run **Save** in the Pine Editor once to confirm it compiles on your account. Report any compiler message and it will be fixed.
+- Session times default to the common New York ranges. TTrades notes that the exact kill zone matters less than the setup, so adjust them per market.
+- Position size uses the symbol's point value and does not convert between the account currency and the quote currency.
+- The indicator follows its own fills from bar highs and lows. In the strategy, TradingView's broker emulator does the fills, so the two can differ on bars that touch both the stop and a target.
+- Both files were written and structurally checked outside TradingView (indentation, brackets, declaration order). Run **Save** in the Pine Editor once to confirm they compile on your account. Report any compiler message and it will be fixed.
 
 ## Modules
 
@@ -216,6 +300,8 @@ Taking the C2 extreme also ends the model.
 | M9 · SMT and PSP | SMT · PSP | Built |
 | M10 · Phase of price and the status panel | Phases of price · Daily checklist | Built |
 | M11 · Alerts | — | Built |
+| M12 · Session highs/lows and chart-timeframe FVGs (POIs, T-Spot PD arrays, inversions, targets) | Liquidity · FVGs · Refined entries | Built |
+| Strategy build: orders, sizing, scale-ins, exits | Entries · Management | Built (generated by `tools/build_strategy.py`) |
 
 ## Watch order (summary)
 

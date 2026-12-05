@@ -1,0 +1,1562 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// AIM Fractal Model
+// A rules-based implementation of the Fractal Model as taught in the free TTrades education library.
+// Not affiliated with or endorsed by TTrades. The rules are written out in the Claude Doc
+// "The Fractal Model — Trading Guide & Watch Order" and in FractalModel/README.md.
+//
+// Modules in this file:
+//   M1  HTF candles built from chart bars (opens, separators, live candles) ..... Guide: Timeframe alignment
+//   M2  CISD engine: intra-candle CISD, protected swings, failures ............... Guide: CISD, protected swings, IC-CISD
+//   M3  HTF raid and early C2 CISD (live, inside the forming candle) ............. Guide: Candle 2
+//   M4  HTF closures: C2 / C3 / continuation, swing validation, ideal formation ... Guide: C2/C3 closures, valid swings
+//   M5  EQ and T-Spot for the next candle, model labels .......................... Guide: EQ, T-Spot
+//   M6  Targets: projections, formation liquidity, PDH/PDL/PWH/PWL, ADR ............ Guide: Targets
+//   M7  Trade plan: entry, stop (50% rule), 2R, liquidity, scaling, trailing, exits  Guide: Entries, stops, management
+//   M8  Bias timeframe (daily bias), its validation and alignment .................. Guide: Daily bias
+//   M9  SMT and PSP against a correlated market .................................... Guide: SMT, PSP
+//   M10 Phase of price and the status panel (what is happening, what to wait for)
+//   M11 Alerts
+//
+// Mechanics that were checked bar by bar against the official indicator's published demo:
+//   · CISD level = opening price of the first opposing candle after the leg's last local extreme
+//     (small inside candles do not break the series); fires on the first close through it.
+//   · CISDs are tracked per HTF candle; a CISD fails when its protected extreme is taken.
+//   · T-Spot = from the closure candle's EQ to its CISD level (or to its close when the CISD
+//     level is not between EQ and the close); drawn across the next HTF candle.
+//   · Projections: 0 = CISD level, 1 = the series' body extreme; targets at -1, -2, -2.5.
+
+//@version=6
+indicator("AIM Fractal Model", shorttitle = "AIM FM", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 500, max_bars_back = 2000)
+
+// ════════════════════════════════════════════════════════════════════════════════
+// INPUTS
+// ════════════════════════════════════════════════════════════════════════════════
+const string GRP_TF   = "1 · Timeframes"
+const string GRP_CISD = "2 · CISD"
+const string GRP_HTF  = "3 · HTF candles, EQ and T-Spot"
+const string GRP_TGT  = "4 · Targets and levels"
+const string GRP_RISK = "5 · Trade plan"
+const string GRP_SMT  = "6 · SMT / PSP"
+const string GRP_UI   = "7 · Panel and colours"
+const string GRP_ALR  = "8 · Alerts"
+
+string htfMode    = input.string("Auto", "Model pairing", options = ["Auto", "Manual"], group = GRP_TF,
+     tooltip = "Auto pairs the chart with its higher timeframe: 1m→15m, 3m→30m, 5m→1H, 15m/30m→4H, 1H→D, 4H→W, D→M.")
+string htfManual  = input.timeframe("60", "Manual higher timeframe (HTF)", group = GRP_TF)
+string biasMode   = input.string("Auto", "Bias timeframe", options = ["Auto", "Manual", "Off"], group = GRP_TF,
+     tooltip = "The timeframe above the HTF that gives the bias. Auto: 15m→1H, 30m→4H, 1H/4H→D, D→W, W→M.")
+string biasManual = input.timeframe("D", "Manual bias timeframe", group = GRP_TF)
+string tz         = input.string("America/New_York", "Time zone for times and sessions", group = GRP_TF)
+
+string cisdShow = input.string("Model", "Show CISDs", options = ["Model", "All", "None"], group = GRP_CISD,
+     tooltip = "Model: only the CISDs the model uses (swing confirmations, the wick CISD and continuations in the bias direction, opposing CISDs inside the expansion candle). All: every CISD in every HTF candle.")
+int    fastBars = input.int(3, "Fast CISD: closes through within N bars of the extreme", minval = 1, maxval = 20, group = GRP_CISD)
+bool   showFail = input.bool(true, "Keep failed CISDs (greyed out)", group = GRP_CISD)
+int    maxWalk  = input.int(300, "Max bars searched for a series", minval = 20, maxval = 1500, group = GRP_CISD)
+
+bool showHtfC  = input.bool(true, "Live HTF candles to the right of price", group = GRP_HTF)
+int  htfCount  = input.int(4, "Number of HTF candles", minval = 2, maxval = 8, group = GRP_HTF)
+int  htfOffset = input.int(6, "Offset from the last bar", minval = 2, maxval = 50, group = GRP_HTF)
+bool showSep   = input.bool(true, "HTF open separators and time labels", group = GRP_HTF)
+bool showOpen  = input.bool(true, "Current HTF opening price", group = GRP_HTF)
+bool showEq    = input.bool(true, "EQ of the closure candle", group = GRP_HTF)
+bool showTs    = input.bool(true, "T-Spot", group = GRP_HTF)
+bool showRaid  = input.bool(true, "HTF raid", group = GRP_HTF)
+bool showLbl   = input.bool(true, "Model labels (C2, C3, C4 …)", group = GRP_HTF)
+
+bool   showProj   = input.bool(true,  "Projections -1 / -2 / -2.5", group = GRP_TGT)
+bool   showProjX  = input.bool(false, "Extended projections -4 / -4.5", group = GRP_TGT)
+string projAnchor = input.string("Bodies", "Projection anchor", options = ["Bodies", "Wicks"], group = GRP_TGT,
+     tooltip = "Bodies: 0 at the CISD level, 1 at the series' body extreme (how the official indicator plots it). Wicks: 0 at the high that made the low, 1 at the low (manual Fibonacci method).")
+bool   showFLiq   = input.bool(true, "Formation liquidity (C1 and C0 extremes)", group = GRP_TGT)
+bool   showPD     = input.bool(true, "PDH / PDL / PWH / PWL", group = GRP_TGT)
+int    adrLen     = input.int(5, "ADR length (days)", minval = 1, maxval = 20, group = GRP_TGT)
+
+string stopMode = input.string("Auto", "Stop", options = ["Auto", "Swing", "Body"], group = GRP_RISK,
+     tooltip = "Swing: beyond the protected swing. Body: the series' candle bodies, only allowed when they sit beyond 50% of the opposing run. Auto: body when the 50% rule allows it, otherwise swing.")
+int    bufTicks = input.int(2, "Stop buffer (ticks)", minval = 0, maxval = 500, group = GRP_RISK)
+float  rMult    = input.float(2.0, "First target (R)", minval = 0.5, maxval = 10, step = 0.5, group = GRP_RISK)
+int    partPct  = input.int(50, "Partial at first target (%)", minval = 0, maxval = 100, group = GRP_RISK)
+float  lateCut  = input.float(75, "Too late after (% of the HTF candle)", minval = 25, maxval = 100, group = GRP_RISK)
+bool   showPlan = input.bool(true, "Draw the trade plan (entry, stop, targets)", group = GRP_RISK)
+
+string corrMode   = input.string("Auto", "Correlated market", options = ["Auto", "Manual", "Off"], group = GRP_SMT,
+     tooltip = "Auto: NQ↔ES, YM/RTY→ES, gold↔silver, EURUSD↔GBPUSD, BTC↔ETH. SMT and PSP are confluence only: the model comes first.")
+string corrManual = input.symbol("CME_MINI:ES1!", "Manual symbol", group = GRP_SMT)
+
+bool   showPanel = input.bool(true, "Status panel", group = GRP_UI)
+string panelMode = input.string("Full", "Panel detail", options = ["Full", "Compact"], group = GRP_UI)
+string panelPos  = input.string("Top right", "Panel position", options = ["Top right", "Bottom right", "Top left", "Bottom left"], group = GRP_UI)
+string panelTxt  = input.string("Small", "Panel text size", options = ["Tiny", "Small", "Normal"], group = GRP_UI)
+color  cBull = input.color(#2e7d32, "Bullish", group = GRP_UI)
+color  cBear = input.color(#c62828, "Bearish", group = GRP_UI)
+color  cCisd = input.color(#2962ff, "CISD / protected swing", group = GRP_UI)
+color  cTs   = input.color(color.new(#4472c4, 85), "T-Spot fill", group = GRP_UI)
+color  cNeu  = input.color(#787b86, "Structure (opens, EQ, raids)", group = GRP_UI)
+color  cLiq  = input.color(#f9a825, "Liquidity / SMT", group = GRP_UI)
+color  cTxt  = input.color(#363a45, "Label text", group = GRP_UI)
+
+bool alRaid  = input.bool(true, "HTF raid", group = GRP_ALR)
+bool alEarly = input.bool(true, "Early C2 CISD", group = GRP_ALR)
+bool alClose = input.bool(true, "C2 / C3 closure (valid or invalid)", group = GRP_ALR)
+bool alTs    = input.bool(true, "Price enters the T-Spot", group = GRP_ALR)
+bool alEntry = input.bool(true, "Wick CISD (entry signal)", group = GRP_ALR)
+bool alMgmt  = input.bool(true, "Trade management (targets, stop, time exit, add-ons)", group = GRP_ALR)
+bool alInval = input.bool(true, "Invalidations (EQ, protected swing, bias flip)", group = GRP_ALR)
+
+// ════════════════════════════════════════════════════════════════════════════════
+// TIMEFRAMES AND CORRELATED MARKET
+// ════════════════════════════════════════════════════════════════════════════════
+int    chartSec = timeframe.in_seconds()
+string autoHtf  = chartSec <= 60 ? "15" : chartSec <= 180 ? "30" : chartSec <= 300 ? "60" : chartSec <= 1800 ? "240" : chartSec <= 3600 ? "D" : chartSec <= 14400 ? "W" : chartSec <= 86400 ? "M" : "12M"
+string htfTf    = htfMode == "Auto" ? autoHtf : htfManual
+int    htfSec   = timeframe.in_seconds(htfTf)
+string autoBias = htfSec <= 900 ? "60" : htfSec <= 1800 ? "240" : htfSec <= 14400 ? "D" : htfSec <= 86400 ? "W" : htfSec <= 604800 ? "M" : "12M"
+string biasTf   = biasMode == "Manual" ? biasManual : autoBias
+bool   modelOn  = htfSec > chartSec
+bool   biasOn   = biasMode != "Off" and timeframe.in_seconds(biasTf) > htfSec
+bool   intraday = chartSec < 86400
+
+string tkr      = syminfo.ticker
+string root     = syminfo.root
+string autoCorr = root == "NQ" ? "CME_MINI:ES1!" : root == "MNQ" ? "CME_MINI:MES1!" : root == "ES" ? "CME_MINI:NQ1!" : root == "MES" ? "CME_MINI:MNQ1!" :
+     root == "YM" or root == "MYM" or root == "RTY" or root == "M2K" ? "CME_MINI:ES1!" : root == "GC" or root == "MGC" ? "COMEX:SI1!" : root == "SI" or root == "SIL" ? "COMEX:GC1!" :
+     tkr == "EURUSD" ? "FX:GBPUSD" : tkr == "GBPUSD" ? "FX:EURUSD" : tkr == "XAUUSD" ? "OANDA:XAGUSD" : tkr == "XAGUSD" ? "OANDA:XAUUSD" :
+     str.contains(tkr, "BTC") ? "BINANCE:ETHUSDT" : str.contains(tkr, "ETH") ? "BINANCE:BTCUSDT" : ""
+string corrSym  = corrMode == "Off" ? "" : corrMode == "Manual" ? corrManual : autoCorr
+bool   corrOn   = corrSym != ""
+string corrName = corrOn ? str.substring(corrSym, str.pos(corrSym, ":") + 1) : ""
+
+[cO, cH, cL, cC] = request.security(corrOn ? corrSym : syminfo.tickerid, timeframe.period, [open, high, low, close], ignore_invalid_symbol = true)
+
+// ════════════════════════════════════════════════════════════════════════════════
+// TYPES
+// ════════════════════════════════════════════════════════════════════════════════
+// One candle of a higher timeframe, rebuilt from chart bars so its extremes have exact bar indices.
+type Htf
+    float  o
+    float  h
+    float  l
+    float  c
+    int    tOpen
+    int    tClose
+    int    bOpen
+    int    bClose
+    int    bHigh
+    int    bLow
+    string kind = ""
+
+// A running aggregation of one timeframe: the forming candle plus completed ones (newest first).
+type Agg
+    Htf        cur
+    array<Htf> done
+    int        keep
+
+// A change in the state of delivery. dir 1 = bullish (closed above the down-close series), -1 = bearish.
+type Cisd
+    int   dir
+    float level
+    int   startBar
+    int   confirmBar
+    float extreme
+    int   extremeBar
+    float legExt
+    float bodyExt
+    int   speed
+    bool  wick   = false
+    bool  active = true
+    bool  drawn  = false
+    line  ln     = na
+    label lb     = na
+    label dot    = na
+
+// Tracks the leg into the current extreme until a CISD fires (one per direction).
+type Track
+    float ext     = na
+    int   extBar  = na
+    float anc     = na
+    int   ancBar  = na
+    float legExt  = na
+    float bodyExt = na
+    int   bound   = 0
+
+// The forming HTF candle trading through the previous candle's extreme (a potential C2).
+type Raid
+    bool  on       = false
+    int   bar      = na
+    float lvl      = na
+    float ext      = na
+    int   extBar   = na
+    float anc      = na
+    int   ancBar   = na
+    bool  fired    = false
+    int   firedBar = na
+    float firedLvl = na
+    line  ln       = na
+    label lb       = na
+    line  cl       = na
+
+// The active fractal model: a valid C2 or C3 closure confirmed by a lower-timeframe CISD.
+type Model
+    int    dir      = 0
+    string kind     = ""
+    float  swingExt = na
+    int    swingBar = na
+    float  cisdLvl  = na
+    int    cisdBar  = na
+    bool   ideal    = false
+    string poi      = ""
+    bool   smt      = false
+    bool   psp      = false
+    int    stage    = 0
+    int    expCount = 0
+    float  p0       = na
+    float  p1       = na
+    string legNote  = ""
+    float  liq1     = na
+    float  liq0     = na
+    bool   liq1Hit  = false
+    bool   liq0Hit  = false
+    line   liq1Ln   = na
+    line   liq0Ln   = na
+    bool   alive    = false
+    string endNote  = ""
+    int    tStart   = na
+
+// The HTF candle expected to expand (C3, C4, …) and what has happened inside it.
+type Win
+    int    dir      = 0
+    string name     = ""
+    float  eq       = na
+    float  tsLo     = na
+    float  tsHi     = na
+    float  o        = na
+    int    bOpen    = na
+    int    tOpen    = na
+    int    tClose   = na
+    int    bEst     = na
+    bool   tapped   = false
+    bool   wickDone = false
+    float  prot     = na
+    float  wickLvl  = na
+    int    wickBar  = na
+    float  wickEl   = na
+    bool   eqBroken = false
+    bool   eqHeld   = true
+    string note     = ""
+    box    bx       = na
+    line   eqLn     = na
+    label  nameLb   = na
+
+// A trade suggested by the model and followed until it ends (for learning; not an order).
+type Trade
+    int    dir      = 0
+    float  entry    = na
+    float  stop     = na
+    float  stop0    = na
+    string stopType = ""
+    float  risk     = na
+    float  t1       = na
+    float  tLiq     = na
+    string tLiqName = ""
+    float  tRun     = na
+    string order    = ""
+    int    bEntry   = na
+    int    tExit    = na
+    int    state    = 0
+    string result   = ""
+    bool   beOk     = false
+    int    adds     = 0
+    line   lE       = na
+    line   lS       = na
+    line   lT1      = na
+    line   lT2      = na
+    label  lbE      = na
+    label  lbS      = na
+    label  lbT1     = na
+    label  lbT2     = na
+
+type Fvg
+    float top
+    float bot
+    int   dir
+    int   bar
+    bool  live = true
+
+// ════════════════════════════════════════════════════════════════════════════════
+// HELPERS
+// ════════════════════════════════════════════════════════════════════════════════
+fp(float p) => na(p) ? "—" : str.tostring(p, format.mintick)
+
+tfName(string tf) =>
+    int s = timeframe.in_seconds(tf)
+    s < 60 ? str.tostring(s) + "s" : s < 3600 ? str.tostring(math.round(s / 60)) + "m" : s < 86400 ? str.tostring(math.round(s / 3600)) + "H" :
+     s < 604800 ? "D" : s < 2419200 ? "W" : s < 31536000 ? str.tostring(math.round(s / 2592000)) + "M" : "Y"
+
+fmtTime(int t) => na(t) ? "—" : str.format_time(t, htfSec >= 86400 ? "MMM dd" : "HH:mm", tz)
+
+fmtDur(int ms) =>
+    string r = "0m"
+    if not na(ms) and ms > 0
+        int sec = int(ms / 1000)
+        int d = int(sec / 86400)
+        int h = int((sec % 86400) / 3600)
+        int m = int((sec % 3600) / 60)
+        int s = sec % 60
+        r := d > 0 ? str.format("{0}d {1}h", d, h) : h > 0 ? str.format("{0}h {1,number,00}m", h, m) : str.format("{0}m {1,number,00}s", m, s)
+    r
+
+word(int dir, string bull, string bear) => dir == 1 ? bull : bear
+dirCol(int dir) => dir == 1 ? cBull : dir == -1 ? cBear : cNeu
+arrow(int dir) => dir == 1 ? "↑" : dir == -1 ? "↓" : "·"
+
+// ════════════════════════════════════════════════════════════════════════════════
+// M2 · CISD ANCHORS (the series of candles that made a high or low)
+// ════════════════════════════════════════════════════════════════════════════════
+// TTrades' three questions: where is the low, which candles created it, did price close through them?
+// For the low at bar `eBar`, walk back up the staircase of highs to the leg's last local high
+// (the first bar whose previous bar has a strictly lower high). Bars with lower highs inside the
+// leg (small pull-back candles) do not end the walk. The series starts at the first down-close
+// candle at or after that high; its opening price is the CISD level.
+// Returns [level, seriesStartBar, legHigh, bodyLow]; level is na when there is no down-close candle.
+walkBull(int eBar, int bound) =>
+    int eOff   = math.min(bar_index - eBar, 1990)
+    int bOff   = math.max(eOff, math.min(math.min(bar_index - bound, eOff + maxWalk), 1990))
+    int endOff = eOff
+    if close[eOff] >= open[eOff] and eOff + 1 <= bOff
+        endOff := eOff + 1
+    float runMax = high[endOff]
+    int   hOff   = endOff
+    if endOff < bOff
+        for j = endOff + 1 to bOff
+            if high[j] >= runMax
+                runMax := high[j]
+                hOff   := j
+                if j == bOff
+                    break
+                if high[j + 1] < high[j]
+                    break
+    float lvl  = na
+    int   sOff = na
+    for k = hOff to endOff
+        if close[k] < open[k]
+            lvl  := open[k]
+            sOff := k
+            break
+    float bodyLow = na
+    if not na(sOff)
+        bodyLow := math.min(open[eOff], close[eOff])
+        for k = sOff to eOff
+            bodyLow := math.min(bodyLow, math.min(open[k], close[k]))
+    [lvl, na(sOff) ? na : bar_index - sOff, runMax, bodyLow]
+
+// Mirror of walkBull for a high: the series of up-close candles into it.
+// Returns [level, seriesStartBar, legLow, bodyHigh].
+walkBear(int eBar, int bound) =>
+    int eOff   = math.min(bar_index - eBar, 1990)
+    int bOff   = math.max(eOff, math.min(math.min(bar_index - bound, eOff + maxWalk), 1990))
+    int endOff = eOff
+    if close[eOff] <= open[eOff] and eOff + 1 <= bOff
+        endOff := eOff + 1
+    float runMin = low[endOff]
+    int   hOff   = endOff
+    if endOff < bOff
+        for j = endOff + 1 to bOff
+            if low[j] <= runMin
+                runMin := low[j]
+                hOff   := j
+                if j == bOff
+                    break
+                if low[j + 1] > low[j]
+                    break
+    float lvl  = na
+    int   sOff = na
+    for k = hOff to endOff
+        if close[k] > open[k]
+            lvl  := open[k]
+            sOff := k
+            break
+    float bodyHigh = na
+    if not na(sOff)
+        bodyHigh := math.max(open[eOff], close[eOff])
+        for k = sOff to eOff
+            bodyHigh := math.max(bodyHigh, math.max(open[k], close[k]))
+    [lvl, na(sOff) ? na : bar_index - sOff, runMin, bodyHigh]
+
+// First bar from `fromBar` to `toBar` (inclusive) that closes beyond `lvl`; na when none does.
+firstCloseBeyond(float lvl, int fromBar, int toBar, bool bull) =>
+    int res = na
+    if not na(lvl)
+        int a = bar_index - fromBar
+        int b = bar_index - toBar
+        if a >= b and b >= 0 and a <= 1999
+            for off = a to b
+                if (bull and close[off] > lvl) or (not bull and close[off] < lvl)
+                    res := bar_index - off
+                    break
+    res
+
+// The same series walk on HTF candles (array newest first, so a larger index is older).
+// Used for the Ideal Formation (the closure candle closes through the HTF series) and for
+// checking a bias candle against the HTF candles inside it. `last` is the oldest index allowed.
+arrAnchor(array<Htf> arr, int eIdx, bool bull, int last) =>
+    float lvl = na
+    int   n   = arr.size()
+    if eIdx < n and eIdx <= last
+        Htf  e    = arr.get(eIdx)
+        int  endI = eIdx
+        bool eOk  = bull ? e.c < e.o : e.c > e.o
+        int  lim  = math.min(n - 1, last)
+        if not eOk and eIdx + 1 <= lim
+            endI := eIdx + 1
+        float run  = bull ? arr.get(endI).h : arr.get(endI).l
+        int   topI = endI
+        if endI < lim
+            for j = endI + 1 to lim
+                Htf   cj = arr.get(j)
+                float v  = bull ? cj.h : cj.l
+                if (bull and v >= run) or (not bull and v <= run)
+                    run  := v
+                    topI := j
+                    if j == lim
+                        break
+                    Htf   cp = arr.get(j + 1)
+                    float vp = bull ? cp.h : cp.l
+                    if (bull and vp < v) or (not bull and vp > v)
+                        break
+        for j = topI to endI
+            Htf cj = arr.get(j)
+            if (bull and cj.c < cj.o) or (not bull and cj.c > cj.o)
+                lvl := cj.o
+                break
+    lvl
+
+// ════════════════════════════════════════════════════════════════════════════════
+// M4 · CANDLE CLOSURES, EQ AND T-SPOT
+// ════════════════════════════════════════════════════════════════════════════════
+// C2 closure: sweeps the previous candle's low (high) and closes back above (below) it.
+// C3 closure: C2 swept and closed beyond C1 (failed C2); C3 does not take C2's extreme and closes
+// beyond C2's body. Continuation closure: closes beyond the previous candle's high (low).
+classify(Htf k, Htf k1, Htf k2) =>
+    bool bullC2 = k.l < k1.l and k.c > k1.l
+    bool bearC2 = k.h > k1.h and k.c < k1.h
+    if bullC2 and bearC2
+        bullC2 := k.c >= (k.h + k.l) / 2
+        bearC2 := not bullC2
+    bool bullC3 = false
+    bool bearC3 = false
+    if not na(k2)
+        bullC3 := k1.l < k2.l and k1.c <= k2.l and k.l >= k1.l and k.c > math.max(k1.o, k1.c)
+        bearC3 := k1.h > k2.h and k1.c >= k2.h and k.h <= k1.h and k.c < math.min(k1.o, k1.c)
+    bullC2 ? "bullC2" : bearC2 ? "bearC2" : bullC3 ? "bullC3" : bearC3 ? "bearC3" : k.c > k1.h ? "bullCont" : k.c < k1.l ? "bearCont" : k.h <= k1.h and k.l >= k1.l ? "inside" : "none"
+
+kindDir(string kind) => str.startswith(kind, "bull") ? 1 : str.startswith(kind, "bear") ? -1 : 0
+kindName(string kind) => kind == "bullC2" or kind == "bearC2" ? "C2" : kind == "bullC3" or kind == "bearC3" ? "C3" : kind == "bullCont" or kind == "bearCont" ? "continuation" : kind == "inside" ? "inside" : "no closure"
+
+// EQ: C2 closing with the swing → full range; C2 closing against it → close to the extreme;
+// C3 and continuation candles → full range.
+eqOf(Htf k, string kind) =>
+    float full = (k.h + k.l) / 2
+    kind == "bullC2" ? (k.c >= k.o ? full : (k.c + k.l) / 2) : kind == "bearC2" ? (k.c <= k.o ? full : (k.c + k.h) / 2) : full
+
+// T-Spot: where the next candle's wick should form. From EQ to the CISD level when that level
+// lies between EQ and the close, otherwise from EQ to the close. na when the close is not beyond EQ.
+tspotOf(Htf k, bool bull, float eq, float lvl) =>
+    float lo = na
+    float hi = na
+    if bull and k.c > eq
+        lo := eq
+        hi := lvl > eq and lvl < k.c ? lvl : k.c
+    else if not bull and k.c < eq
+        hi := eq
+        lo := lvl < eq and lvl > k.c ? lvl : k.c
+    [lo, hi]
+
+pspDiff(Htf a, Htf b) => not na(b) and not na(b.c) and ((a.c > a.o and b.c < b.o) or (a.c < a.o and b.c > b.o))
+
+// ════════════════════════════════════════════════════════════════════════════════
+// M1 · HTF CANDLES BUILT FROM CHART BARS
+// ════════════════════════════════════════════════════════════════════════════════
+method push(Agg a, int closeBar, int closeTime) =>
+    a.cur.bClose := closeBar
+    a.cur.tClose := closeTime
+    a.done.unshift(a.cur)
+    if a.done.size() > a.keep
+        a.done.pop()
+
+// Steps one timeframe's aggregation; returns true on the bar that completed a candle.
+method step(Agg a, bool isNew, float o_, float h_, float l_, float c_) =>
+    bool closed = false
+    if isNew and not na(a.cur)
+        a.push(bar_index - 1, time)
+        closed := true
+    if isNew or na(a.cur)
+        a.cur := Htf.new(o_, h_, l_, c_, time, na, bar_index, na, bar_index, bar_index)
+    else
+        if na(a.cur.h) or h_ > a.cur.h
+            a.cur.h     := h_
+            a.cur.bHigh := bar_index
+        if na(a.cur.l) or l_ < a.cur.l
+            a.cur.l    := l_
+            a.cur.bLow := bar_index
+        if na(a.cur.o)
+            a.cur.o := o_
+        if not na(c_)
+            a.cur.c := c_
+    closed
+
+var Agg aH = Agg.new(na, array.new<Htf>(), 150)   // model HTF
+var Agg aB = Agg.new(na, array.new<Htf>(), 6)     // bias timeframe
+var Agg aD = Agg.new(na, array.new<Htf>(), 25)    // days (PDH/PDL, ADR)
+var Agg aW = Agg.new(na, array.new<Htf>(), 4)     // weeks (PWH/PWL)
+var Agg aC = Agg.new(na, array.new<Htf>(), 6)     // correlated market on the model HTF
+
+bool htfNew  = timeframe.change(htfTf)
+bool biasNew = timeframe.change(biasTf)
+bool dNew    = timeframe.change("D")
+bool wNew    = timeframe.change("W")
+
+bool hClosed = aH.step(htfNew, open, high, low, close)
+aH.cur.tClose := time_close(htfTf)
+bool bClosed = aB.step(biasNew, open, high, low, close)
+aB.cur.tClose := time_close(biasTf)
+bool dClosed = aD.step(dNew, open, high, low, close)
+bool wClosed = aW.step(wNew, open, high, low, close)
+bool cClosed = aC.step(htfNew, cO, cH, cL, cC)
+
+bool conf = barstate.isconfirmed
+int  nowT = barstate.isrealtime ? timenow : time_close
+
+// ════════════════════════════════════════════════════════════════════════════════
+// STATE
+// ════════════════════════════════════════════════════════════════════════════════
+var Track tBull = Track.new()
+var Track tBear = Track.new()
+var array<Cisd> actBull = array.new<Cisd>()      // active (unbroken) bullish CISDs
+var array<Cisd> actBear = array.new<Cisd>()
+var array<Cisd> winCisd = array.new<Cisd>()      // CISDs confirmed inside the current HTF candle
+var int  winFails = 0
+var Raid rBull = Raid.new()
+var Raid rBear = Raid.new()
+var Model M = Model.new()
+var Win   W = Win.new()
+var Trade T = Trade.new()
+var array<Fvg> hFvg = array.new<Fvg>()
+var array<line>  projLns = array.new<line>()
+var array<label> projLbs = array.new<label>()
+
+var string lastClose     = ""   // plain-language result of the last HTF closure
+var int    lastCloseDir  = 0
+var string lastCloseKind = ""
+var string phaseClose    = "—"
+var int    expRun        = 0    // signed count of consecutive continuation closures
+var int    insideRun     = 0
+var string lastEvt       = ""
+var int    lastEvtT      = na
+
+// Bias timeframe
+var int    biasDir   = 0
+var string biasKind  = ""
+var float  biasEq    = na
+var bool   biasValid = false
+var bool   biasEqBad = false
+var string biasNote  = "waiting for data"
+
+// Alert texts produced on this bar
+string evRaid  = ""
+string evEarly = ""
+string evClose = ""
+string evTs    = ""
+string evEntry = ""
+string evMgmt  = ""
+string evInval = ""
+
+string pair = tfName(timeframe.period) + "→" + tfName(htfTf)
+string htfN = tfName(htfTf)
+string ltfN = tfName(timeframe.period)
+
+// ════════════════════════════════════════════════════════════════════════════════
+// M8 · BIAS TIMEFRAME (completed candle → bias; HTF candles inside it → validation)
+// ════════════════════════════════════════════════════════════════════════════════
+// The bias candle's swing is checked with the model-HTF candles inside it (for a Daily bias on a
+// 5m→1H model that is the 1H CISD TTrades uses): did an HTF candle close through the HTF series
+// that made the bias candle's extreme, before `untilT` (the close of the C2, or of the C3 for a C3 closure)?
+biasSwingCisd(Htf sc, Htf pc, int untilT, bool bull) =>
+    bool ok = false
+    int  n  = aH.done.size()
+    int  eIdx = -1
+    int  last = -1
+    if n > 0 and not na(sc) and not na(pc)
+        for i = 0 to n - 1
+            Htf c = aH.done.get(i)
+            if c.tOpen >= pc.tOpen
+                last := i
+            if c.tOpen >= sc.tOpen and c.tOpen < sc.tClose
+                if (bull and c.l == sc.l) or (not bull and c.h == sc.h)
+                    eIdx := i
+        if eIdx >= 0 and last >= eIdx
+            float lvl = arrAnchor(aH.done, eIdx, bull, last)
+            if not na(lvl) and eIdx > 0
+                for i = eIdx - 1 to 0
+                    Htf c = aH.done.get(i)
+                    if c.tOpen < untilT
+                        if (bull and c.c > lvl) or (not bull and c.c < lvl)
+                            ok := true
+                            break
+            if not na(lvl) and not ok
+                Htf e = aH.done.get(eIdx)
+                ok := bull ? e.c > lvl : e.c < lvl
+    ok
+
+if biasOn and bClosed and aB.done.size() >= 2
+    Htf bk  = aB.done.get(0)
+    Htf bk1 = aB.done.get(1)
+    Htf bk2 = aB.done.size() >= 3 ? aB.done.get(2) : na
+    string kd = classify(bk, bk1, bk2)
+    bk.kind  := kd
+    biasKind := kd
+    biasEq   := eqOf(bk, kd)
+    biasEqBad := false
+    int d = kindDir(kd)
+    if kd == "bullC2" or kd == "bearC2"
+        biasValid := biasSwingCisd(bk, bk1, bk.tClose, d == 1)
+    else if kd == "bullC3" or kd == "bearC3"
+        biasValid := biasSwingCisd(bk1, bk2, bk.tClose, d == 1)
+    else
+        biasValid := false
+    if d != 0
+        biasDir := d
+    string bn = tfName(biasTf)
+    biasNote := kd == "inside" ? "inside candle (consolidation): keep the previous direction lightly; wait for a raid of the " + bn + " range" :
+         kd == "none" ? "closed inside without a closure: no fresh bias" :
+         word(d, "Bullish ", "Bearish ") + kindName(kd) + (kd == "bullC2" or kd == "bearC2" or kd == "bullC3" or kd == "bearC3" ? (biasValid ? " · " + htfN + " CISD ✓" : " · no " + htfN + " CISD (weaker)") : "")
+
+if biasOn and conf and not na(biasEq) and biasDir != 0
+    if (biasDir == 1 and close < biasEq) or (biasDir == -1 and close > biasEq)
+        biasEqBad := true
+
+// ════════════════════════════════════════════════════════════════════════════════
+// M4/M5 · HTF CLOSE: CLOSURE, SWING VALIDATION, MODEL, EQ, T-SPOT, TARGETS
+// ════════════════════════════════════════════════════════════════════════════════
+// Runs on the first chart bar of the new HTF candle and only uses completed bars.
+if modelOn and hClosed and aH.done.size() >= 2
+    Htf k  = aH.done.get(0)
+    Htf k1 = aH.done.get(1)
+    Htf k2 = aH.done.size() >= 3 ? aH.done.get(2) : na
+    Htf k3 = aH.done.size() >= 4 ? aH.done.get(3) : na
+    string kind = classify(k, k1, k2)
+    k.kind := kind
+    int  d    = kindDir(kind)
+    bool bull = d == 1
+    bool isC2 = kind == "bullC2" or kind == "bearC2"
+    bool isC3 = kind == "bullC3" or kind == "bearC3"
+    int  nWin = math.max(1, k.bClose - k.bOpen + 1)
+    int  ahead = math.min(nWin - 1, 480)
+
+    // ── Separator and time label for the new candle
+    if showSep
+        line.new(bar_index, low, bar_index, high, extend = extend.both, color = color.new(cNeu, 80), style = line.style_dotted)
+        label.new(bar_index, low, fmtTime(time), yloc = yloc.belowbar, style = label.style_none, textcolor = color.new(cNeu, 30), size = size.tiny)
+
+    // ── HTF fair value gaps (POIs for later closures); a close through the gap retires it
+    if hFvg.size() > 0
+        for i = hFvg.size() - 1 to 0
+            Fvg f = hFvg.get(i)
+            if (f.dir == 1 and k.c < f.bot) or (f.dir == -1 and k.c > f.top)
+                hFvg.remove(i)
+
+    // ── Swing validation (lesson: where is the extreme, which candles made it, did price close through them?)
+    float swLvl  = na
+    int   swStart = na
+    int   swConf = na
+    float swLeg  = na
+    float swBody = na
+    float swExt  = na
+    int   swBar  = na
+    Htf   sc     = na
+    Htf   pc     = na
+    Htf   p0c    = na
+    if isC2 or isC3
+        sc  := isC2 ? k : k1
+        pc  := isC2 ? k1 : k2
+        p0c := isC2 ? k2 : k3
+        swExt := bull ? sc.l : sc.h
+        swBar := bull ? sc.bLow : sc.bHigh
+        if bull
+            [lv, sb, lg, bd] = walkBull(swBar, pc.bOpen)
+            swLvl := lv
+            swStart := sb
+            swLeg := lg
+            swBody := bd
+        else
+            [lv, sb, lg, bd] = walkBear(swBar, pc.bOpen)
+            swLvl := lv
+            swStart := sb
+            swLeg := lg
+            swBody := bd
+        swConf := firstCloseBeyond(swLvl, swBar, k.bClose, bull)
+    bool valid = (isC2 or isC3) and not na(swConf)
+
+    // ── Ideal formation: the closure candle itself closes through the HTF opposing series
+    float hAnc  = (isC2 or isC3) ? arrAnchor(aH.done, isC2 ? 0 : 1, bull, 9) : na
+    bool  ideal = valid and not na(hAnc) and (bull ? k.c > hAnc : k.c < hAnc)
+
+    // ── Point of interest at the swing (C2 closures only matter at a POI)
+    string poi = ""
+    if isC2 or isC3
+        // relevant swing: the swept C1 extreme was the extreme of the 3-candle lookback
+        int pIdx = isC2 ? 1 : 2
+        bool relevant = true
+        for j = pIdx + 1 to pIdx + 2
+            if j < aH.done.size()
+                Htf cj = aH.done.get(j)
+                if (bull and cj.l < pc.l) or (not bull and cj.h > pc.h)
+                    relevant := false
+        // previous day / week extremes taken by the swing candle
+        string pd = ""
+        if intraday and aD.done.size() > 0
+            for i = 0 to math.min(3, aD.done.size() - 1)
+                Htf dd = aD.done.get(i)
+                if dd.bClose < swBar
+                    if (bull and swExt < dd.l) or (not bull and swExt > dd.h)
+                        pd := bull ? "PDL" : "PDH"
+                    break
+        if intraday and aW.done.size() > 0
+            for i = 0 to math.min(2, aW.done.size() - 1)
+                Htf ww = aW.done.get(i)
+                if ww.bClose < swBar
+                    if (bull and swExt < ww.l) or (not bull and swExt > ww.h)
+                        pd := bull ? "PWL" : "PWH"
+                    break
+        // HTF fair value gap traded into by the swing candle
+        bool inFvg = false
+        if hFvg.size() > 0
+            for i = 0 to hFvg.size() - 1
+                Fvg f = hFvg.get(i)
+                if f.dir == d and f.bar < sc.bOpen
+                    if (bull and swExt <= f.top and sc.c >= f.bot) or (not bull and swExt >= f.bot and sc.c <= f.top)
+                        inFvg := true
+        bool opposing = bull ? pc.c < pc.o : pc.c > pc.o
+        poi := pd != "" ? pd + " raid" : inFvg ? "HTF FVG" : relevant ? word(d, "relevant low", "relevant high") : opposing ? "opposing candle" : "none"
+        if inFvg and pd != ""
+            poi += " + HTF FVG"
+
+    // ── SMT / PSP with the correlated market (confluence only)
+    bool smt = false
+    bool psp = false
+    if corrOn and (isC2 or isC3) and aC.done.size() >= 3
+        Htf csc = aC.done.get(isC2 ? 0 : 1)
+        Htf cpc = aC.done.get(isC2 ? 1 : 2)
+        if not na(csc.l) and not na(cpc.l)
+            smt := bull ? csc.l >= cpc.l : csc.h <= cpc.h
+        psp := pspDiff(sc, csc) or pspDiff(pc, cpc)
+
+    // ── New HTF FVG formed by the last three candles
+    if not na(k2)
+        if k.l > k2.h
+            hFvg.unshift(Fvg.new(k.l, k2.h, 1, k1.bOpen))
+        else if k.h < k2.l
+            hFvg.unshift(Fvg.new(k2.l, k.h, -1, k1.bOpen))
+        if hFvg.size() > 20
+            hFvg.pop()
+
+    // ── Phase from the closure sequence
+    if valid
+        phaseClose := (expRun * d < 0 ? "Reversal: expansion met with expansion (" : "Swing confirmed (") + word(d, "bullish ", "bearish ") + kindName(kind) + ")"
+        expRun := 0
+        insideRun := 0
+    else if kind == "bullCont" or kind == "bearCont"
+        expRun := expRun * d > 0 ? expRun + d : d
+        insideRun := 0
+        phaseClose := "Expansion " + arrow(d) + " (" + str.tostring(math.abs(expRun)) + " candle" + (math.abs(expRun) > 1 ? "s" : "") + ")"
+    else if kind == "inside"
+        insideRun += 1
+        phaseClose := "Consolidation (inside candle" + (insideRun > 1 ? " ×" + str.tostring(insideRun) : "") + ")"
+    else
+        insideRun := 0
+        phaseClose := expRun != 0 ? "Retracement / pause after expansion " + arrow(math.sign(expRun) == 1 ? 1 : -1) : "Range: no closure beyond the previous candle"
+
+    // ── Record the closure in words
+    string kn = kindName(kind)
+    lastCloseKind := kind
+    lastCloseDir  := d
+    if isC2 or isC3
+        lastClose := word(d, "Bullish ", "Bearish ") + kn + " closure at " + fmtTime(k.tOpen) + (valid ? " · " + ltfN + " CISD ✓ (" + fp(swLvl) + ")" : " · NO " + ltfN + " CISD inside the candle → swing not confirmed, ignored")
+        if alClose
+            evClose := lastClose + " · POI: " + poi
+    else
+        lastClose := (d != 0 ? word(d, "Bullish ", "Bearish ") : "") + kn + " candle at " + fmtTime(k.tOpen)
+
+    // ── Expansion candle that just closed (inside an active model)
+    bool contOk = false
+    if M.alive and not valid
+        if kindDir(kind) == M.dir and (kind == "bullCont" or kind == "bearCont")
+            contOk := true
+            M.expCount += 1
+            M.stage += 1
+        else if W.dir == M.dir and not na(W.eq) and ((M.dir == 1 and k.c < W.eq) or (M.dir == -1 and k.c > W.eq))
+            M.alive := false
+            M.endNote := "EQ invalidation: the " + W.name + " candle closed " + word(M.dir, "below", "above") + " EQ " + fp(W.eq)
+            if alInval
+                evInval := M.endNote
+        else if (isC2 or isC3) and d != 0 and d != M.dir
+            M.endNote := "Opposing " + kn + " without CISD formed — warning only"
+
+    // ── Close out the expansion window that just ended
+    if W.dir != 0
+        if not na(W.bx)
+            box.set_right(W.bx, bar_index - 1)
+        if not na(W.eqLn)
+            line.set_x2(W.eqLn, bar_index - 1)
+        if T.state == 1 or T.state == 2
+            T.tExit := time
+            if alMgmt
+                evMgmt := "Time-based exit point: the " + htfN + " candle closed with the trade open (" + (T.state == 2 ? "first target taken, runner on" : "first target not reached") + ")"
+        W := Win.new()
+
+    // ── A valid C2/C3 confirmed by a lower-timeframe CISD starts (or replaces) the model
+    if valid
+        if M.alive and M.dir != d and alInval
+            evInval := "Bias flip: " + word(d, "bullish", "bearish") + " " + kn + " with CISD replaces the " + word(M.dir, "bullish", "bearish") + " model"
+        // clear the previous model's projections
+        for ln in projLns
+            line.delete(ln)
+        for lb in projLbs
+            label.delete(lb)
+        projLns.clear()
+        projLbs.clear()
+        M := Model.new(dir = d, kind = kn, swingExt = swExt, swingBar = swBar, cisdLvl = swLvl, cisdBar = swConf, ideal = ideal, poi = poi, smt = smt, psp = psp,
+             stage = isC2 ? 3 : 4, expCount = 0, alive = true, tStart = time)
+        // Projections from the manipulation leg
+        float p0 = projAnchor == "Bodies" ? swLvl : swLeg
+        float p1 = projAnchor == "Bodies" ? swBody : swExt
+        M.p0 := p0
+        M.p1 := p1
+        float leg = math.abs(p0 - p1)
+        float avgR = 0.0
+        int   cnt  = 0
+        for i = 0 to math.min(9, aH.done.size() - 1)
+            Htf ci = aH.done.get(i)
+            avgR += ci.h - ci.l
+            cnt += 1
+        avgR := cnt > 0 ? avgR / cnt : na
+        float ratio = avgR > 0 ? leg / avgR : na
+        M.legNote := na(ratio) ? "" : ratio >= 1.0 ? "large leg → expect about -1" : ratio <= 0.35 ? "small leg → -4 to -4.5 possible" : "average leg → -2 to -2.5"
+        if showProj and not na(p0) and not na(p1) and leg > 0
+            array<float> lvls = array.from(1.0, 2.0, 2.5)
+            if showProjX
+                lvls.push(4.0)
+                lvls.push(4.5)
+            for n in lvls
+                float y = p0 + (p0 - p1) * n
+                projLns.push(line.new(swBar, y, bar_index + math.min(2 * nWin, 480), y, color = color.new(cNeu, 40), style = line.style_solid, width = 1))
+                projLbs.push(label.new(bar_index + math.min(2 * nWin, 480), y, "-" + str.tostring(n), style = label.style_label_left, color = color(na), textcolor = color.new(cNeu, 20), size = size.tiny))
+        // Formation liquidity: the opposite extremes of C1 and C0 (where the expansion draws to)
+        if showFLiq
+            if not na(pc)
+                M.liq1 := bull ? pc.h : pc.l
+                M.liq1Ln := line.new(bull ? pc.bHigh : pc.bLow, M.liq1, bar_index, M.liq1, color = color.new(cLiq, 20), style = line.style_dashed)
+            if not na(p0c)
+                M.liq0 := bull ? p0c.h : p0c.l
+                M.liq0Ln := line.new(bull ? p0c.bHigh : p0c.bLow, M.liq0, bar_index, M.liq0, color = color.new(cLiq, 20), style = line.style_dashed)
+        // Swing CISD and model label
+        if cisdShow != "None" and not na(swLvl)
+            line.new(swStart, swLvl, swConf, swLvl, color = cCisd, width = 2)
+            label.new(swConf, swLvl, "CISD", style = label.style_label_left, color = color(na), textcolor = cCisd, size = size.tiny)
+        if showLbl
+            string tag = "C2" + (ideal ? " · ideal" : "") + (smt ? " + SMT" : "") + (psp ? " + PSP" : "")
+            label.new(swBar, swExt, tag, style = bull ? label.style_label_up : label.style_label_down, color = color(na), textcolor = cTxt, size = size.small)
+            if isC3
+                label.new(k.bClose, bull ? k.h : k.l, "C3 closure", style = bull ? label.style_label_down : label.style_label_up, color = color(na), textcolor = cTxt, size = size.tiny)
+            if smt and corrOn
+                line.new(bull ? pc.bLow : pc.bHigh, bull ? pc.l : pc.h, swBar, swExt, color = cLiq, width = 2)
+
+    // ── EQ and T-Spot for the next candle (after a valid closure or an expansion closure)
+    if M.alive and (valid or contOk)
+        float eqK = eqOf(k, kind)
+        float lvl = na
+        if valid
+            lvl := swLvl
+        else
+            // latest unbroken CISD in the model's direction confirmed inside the candle that just closed
+            if winCisd.size() > 0
+                for i = winCisd.size() - 1 to 0
+                    Cisd c = winCisd.get(i)
+                    if c.dir == M.dir and c.active
+                        lvl := c.level
+                        break
+        [tsLo, tsHi] = tspotOf(k, M.dir == 1, eqK, lvl)
+        string nm = "C" + str.tostring(M.stage)
+        W := Win.new(dir = M.dir, name = nm, eq = eqK, tsLo = tsLo, tsHi = tsHi, o = open, bOpen = bar_index, tOpen = time, tClose = time_close(htfTf), bEst = bar_index + ahead)
+        if na(tsLo)
+            W.note := "the " + kindName(kind) + " candle closed " + word(M.dir, "below", "above") + " its EQ → weak candle, no T-Spot"
+        if showTs and not na(tsLo)
+            W.bx := box.new(bar_index, tsHi, W.bEst, tsLo, border_color = color.new(cCisd, 50), border_style = line.style_dashed, bgcolor = cTs)
+        if showEq
+            W.eqLn := line.new(bar_index, eqK, W.bEst, eqK, color = color.new(cNeu, 20), style = line.style_dashed)
+        if showLbl
+            W.nameLb := label.new(bar_index + math.round(ahead / 2), M.dir == 1 ? (na(tsLo) ? eqK : tsLo) : (na(tsHi) ? eqK : tsHi), nm,
+                 style = M.dir == 1 ? label.style_label_up : label.style_label_down, color = color(na), textcolor = cTxt, size = size.small)
+    else if M.alive
+        W := Win.new(dir = 0, name = "", o = open, bOpen = bar_index, tOpen = time, tClose = time_close(htfTf), bEst = bar_index + ahead)
+        W.note := "Expansion paused: the last " + htfN + " candle did not close beyond the previous candle"
+
+    if M.alive and math.abs(expRun) >= 3 and alMgmt
+        evMgmt := (evMgmt != "" ? evMgmt + " | " : "") + "3+ expansion candles: a new phase of price is likely (consolidation, retracement or reversal)"
+
+// ════════════════════════════════════════════════════════════════════════════════
+// M2 · CISD ENGINE (per HTF candle): intra-candle CISD, protected swings, failures
+// ════════════════════════════════════════════════════════════════════════════════
+Cisd newBull = na
+Cisd newBear = na
+
+restyleFail(Cisd c) =>
+    if c.drawn
+        if showFail
+            line.set_color(c.ln, color.new(cNeu, 55))
+            line.set_style(c.ln, line.style_dotted)
+            if not na(c.lb)
+                label.set_text(c.lb, "failed")
+                label.set_textcolor(c.lb, color.new(cNeu, 40))
+        else
+            line.delete(c.ln)
+            label.delete(c.lb)
+            label.delete(c.dot)
+
+drawCisd(Cisd c, color col, string txt, bool dashed) =>
+    c.ln := line.new(c.startBar, c.level, c.confirmBar, c.level, color = col, width = 2, style = dashed ? line.style_dashed : line.style_solid)
+    if txt != ""
+        c.lb := label.new(c.confirmBar, c.level, txt, style = label.style_label_left, color = color(na), textcolor = col, size = size.tiny)
+    c.drawn := true
+
+if modelOn and conf
+    if htfNew
+        tBull.ext   := na
+        tBull.anc   := na
+        tBull.bound := bar_index
+        tBear.ext   := na
+        tBear.anc   := na
+        tBear.bound := bar_index
+        winCisd.clear()
+        winFails := 0
+    // A CISD fails when its protected extreme is taken
+    if actBull.size() > 0
+        for i = actBull.size() - 1 to 0
+            Cisd c = actBull.get(i)
+            if low < c.extreme
+                c.active := false
+                restyleFail(c)
+                actBull.remove(i)
+                if c.confirmBar >= aH.cur.bOpen
+                    winFails += 1
+    if actBear.size() > 0
+        for i = actBear.size() - 1 to 0
+            Cisd c = actBear.get(i)
+            if high > c.extreme
+                c.active := false
+                restyleFail(c)
+                actBear.remove(i)
+                if c.confirmBar >= aH.cur.bOpen
+                    winFails += 1
+    // Bullish: the leg into the lowest low since the last reset
+    if na(tBull.ext) or low < tBull.ext
+        tBull.ext    := low
+        tBull.extBar := bar_index
+        [lv, sb, lg, bd] = walkBull(bar_index, tBull.bound)
+        tBull.anc     := lv
+        tBull.ancBar  := sb
+        tBull.legExt  := lg
+        tBull.bodyExt := bd
+    if not na(tBull.anc) and close > tBull.anc
+        newBull := Cisd.new(1, tBull.anc, tBull.ancBar, bar_index, tBull.ext, tBull.extBar, tBull.legExt, tBull.bodyExt, bar_index - tBull.extBar, tBull.ext <= aH.cur.l)
+        actBull.push(newBull)
+        winCisd.push(newBull)
+        if actBull.size() > 40
+            actBull.shift()
+        tBull.ext   := na
+        tBull.anc   := na
+        tBull.bound := bar_index + 1
+    // Bearish: the leg into the highest high since the last reset
+    if na(tBear.ext) or high > tBear.ext
+        tBear.ext    := high
+        tBear.extBar := bar_index
+        [lv, sb, lg, bd] = walkBear(bar_index, tBear.bound)
+        tBear.anc     := lv
+        tBear.ancBar  := sb
+        tBear.legExt  := lg
+        tBear.bodyExt := bd
+    if not na(tBear.anc) and close < tBear.anc
+        newBear := Cisd.new(-1, tBear.anc, tBear.ancBar, bar_index, tBear.ext, tBear.extBar, tBear.legExt, tBear.bodyExt, bar_index - tBear.extBar, tBear.ext >= aH.cur.h)
+        actBear.push(newBear)
+        winCisd.push(newBear)
+        if actBear.size() > 40
+            actBear.shift()
+        tBear.ext   := na
+        tBear.anc   := na
+        tBear.bound := bar_index + 1
+    if winCisd.size() > 60
+        winCisd.shift()
+
+    // Drawing: "All" draws every CISD; "Model" draws those inside the expansion candle
+    for c in array.from(newBull, newBear)
+        if not na(c)
+            string spd = c.speed <= fastBars ? "" : " (slow)"
+            if cisdShow == "All"
+                drawCisd(c, c.dir == 1 ? cBull : cBear, (c.wick ? "IC-CISD" : "CISD") + spd, false)
+            else if cisdShow == "Model" and W.dir != 0
+                if c.dir == W.dir
+                    drawCisd(c, cCisd, c.wick ? "IC-CISD" + spd : "+ CISD" + spd, not c.wick)
+                else
+                    drawCisd(c, color.new(dirCol(c.dir), 40), "opp. CISD", true)
+
+// ════════════════════════════════════════════════════════════════════════════════
+// M3 · HTF RAID AND EARLY C2 CISD (inside the forming candle)
+// ════════════════════════════════════════════════════════════════════════════════
+if modelOn and conf and aH.done.size() > 0
+    Htf p1 = aH.done.get(0)
+    if htfNew
+        rBull := Raid.new()
+        rBear := Raid.new()
+    // Bullish: the forming candle trades below the previous candle's low
+    if not rBull.on and low < p1.l
+        rBull.on  := true
+        rBull.bar := bar_index
+        rBull.lvl := p1.l
+        if showRaid
+            rBull.ln := line.new(p1.bLow, p1.l, bar_index, p1.l, color = cNeu, width = 1)
+            rBull.lb := label.new(bar_index, p1.l, "HTF raid", style = label.style_label_up, color = color(na), textcolor = cNeu, size = size.tiny)
+        if alRaid
+            evRaid := "HTF raid: the " + htfN + " candle took the previous low " + fp(p1.l) + " → potential bullish C2"
+    if rBull.on
+        if not na(rBull.ln)
+            line.set_x2(rBull.ln, bar_index)
+        if na(rBull.ext) or low < rBull.ext
+            rBull.ext    := low
+            rBull.extBar := bar_index
+            [lv, sb, lg, bd] = walkBull(bar_index, p1.bOpen)
+            rBull.anc    := lv
+            rBull.ancBar := sb
+            if rBull.fired
+                rBull.fired := false
+                if not na(rBull.cl)
+                    line.set_color(rBull.cl, color.new(cNeu, 55))
+                    line.set_style(rBull.cl, line.style_dotted)
+        if not rBull.fired and not na(rBull.anc) and close > rBull.anc
+            rBull.fired    := true
+            rBull.firedBar := bar_index
+            rBull.firedLvl := rBull.anc
+            if cisdShow != "None"
+                rBull.cl := line.new(rBull.ancBar, rBull.anc, bar_index, rBull.anc, color = color.new(cCisd, 30), width = 2, style = line.style_dashed)
+                label.new(bar_index, rBull.anc, "early C2 CISD", style = label.style_label_left, color = color(na), textcolor = color.new(cCisd, 30), size = size.tiny)
+            if alEarly
+                evEarly := "Early C2 CISD (bullish) at " + fp(rBull.anc) + ": the " + htfN + " candle must close back above " + fp(p1.l) + " at " + fmtTime(aH.cur.tClose)
+    // Bearish: the forming candle trades above the previous candle's high
+    if not rBear.on and high > p1.h
+        rBear.on  := true
+        rBear.bar := bar_index
+        rBear.lvl := p1.h
+        if showRaid
+            rBear.ln := line.new(p1.bHigh, p1.h, bar_index, p1.h, color = cNeu, width = 1)
+            rBear.lb := label.new(bar_index, p1.h, "HTF raid", style = label.style_label_down, color = color(na), textcolor = cNeu, size = size.tiny)
+        if alRaid
+            evRaid := "HTF raid: the " + htfN + " candle took the previous high " + fp(p1.h) + " → potential bearish C2"
+    if rBear.on
+        if not na(rBear.ln)
+            line.set_x2(rBear.ln, bar_index)
+        if na(rBear.ext) or high > rBear.ext
+            rBear.ext    := high
+            rBear.extBar := bar_index
+            [lv, sb, lg, bd] = walkBear(bar_index, p1.bOpen)
+            rBear.anc    := lv
+            rBear.ancBar := sb
+            if rBear.fired
+                rBear.fired := false
+                if not na(rBear.cl)
+                    line.set_color(rBear.cl, color.new(cNeu, 55))
+                    line.set_style(rBear.cl, line.style_dotted)
+        if not rBear.fired and not na(rBear.anc) and close < rBear.anc
+            rBear.fired    := true
+            rBear.firedBar := bar_index
+            rBear.firedLvl := rBear.anc
+            if cisdShow != "None"
+                rBear.cl := line.new(rBear.ancBar, rBear.anc, bar_index, rBear.anc, color = color.new(cCisd, 30), width = 2, style = line.style_dashed)
+                label.new(bar_index, rBear.anc, "early C2 CISD", style = label.style_label_left, color = color(na), textcolor = color.new(cCisd, 30), size = size.tiny)
+            if alEarly
+                evEarly := "Early C2 CISD (bearish) at " + fp(rBear.anc) + ": the " + htfN + " candle must close back below " + fp(p1.h) + " at " + fmtTime(aH.cur.tClose)
+
+// ════════════════════════════════════════════════════════════════════════════════
+// M6 · DAILY AND WEEKLY LEVELS, ADR
+// ════════════════════════════════════════════════════════════════════════════════
+float pdh = intraday and aD.done.size() > 0 ? aD.done.get(0).h : na
+float pdl = intraday and aD.done.size() > 0 ? aD.done.get(0).l : na
+float pwh = intraday and aW.done.size() > 0 ? aW.done.get(0).h : na
+float pwl = intraday and aW.done.size() > 0 ? aW.done.get(0).l : na
+float adr = na
+if aD.done.size() >= adrLen
+    float s = 0.0
+    for i = 0 to adrLen - 1
+        Htf dd = aD.done.get(i)
+        s += dd.h - dd.l
+    adr := s / adrLen
+float dayRange = na(aD.cur) ? na : aD.cur.h - aD.cur.l
+float adrUsed  = adr > 0 ? 100 * dayRange / adr : na
+
+var line  lPDH = na
+var line  lPDL = na
+var line  lPWH = na
+var line  lPWL = na
+var label bPDH = na
+var label bPDL = na
+var label bPWH = na
+var label bPWL = na
+if showPD and intraday and barstate.islast
+    line.delete(lPDH)
+    line.delete(lPDL)
+    line.delete(lPWH)
+    line.delete(lPWL)
+    label.delete(bPDH)
+    label.delete(bPDL)
+    label.delete(bPWH)
+    label.delete(bPWL)
+    int x1 = na(aD.cur) ? bar_index - 50 : aD.cur.bOpen
+    int x2 = bar_index + htfOffset - 1
+    color pc = color.new(cNeu, 35)
+    if not na(pdh)
+        lPDH := line.new(x1, pdh, x2, pdh, color = pc, style = line.style_dotted)
+        bPDH := label.new(x2, pdh, "PDH", style = label.style_label_left, color = color(na), textcolor = pc, size = size.tiny)
+        lPDL := line.new(x1, pdl, x2, pdl, color = pc, style = line.style_dotted)
+        bPDL := label.new(x2, pdl, "PDL", style = label.style_label_left, color = color(na), textcolor = pc, size = size.tiny)
+    if not na(pwh) and timeframe.in_seconds() < 14400
+        int xw = na(aW.cur) ? x1 : aW.cur.bOpen
+        lPWH := line.new(xw, pwh, x2, pwh, color = pc, style = line.style_dotted)
+        bPWH := label.new(x2, pwh, "PWH", style = label.style_label_left, color = color(na), textcolor = pc, size = size.tiny)
+        lPWL := line.new(xw, pwl, x2, pwl, color = pc, style = line.style_dotted)
+        bPWL := label.new(x2, pwl, "PWL", style = label.style_label_left, color = color(na), textcolor = pc, size = size.tiny)
+
+// ════════════════════════════════════════════════════════════════════════════════
+// M5/M7 · INSIDE THE EXPANSION CANDLE: T-SPOT, EQ, WICK (IC-CISD), TRADE PLAN
+// ════════════════════════════════════════════════════════════════════════════════
+float buf   = bufTicks * syminfo.mintick
+float winEl = na(W.tOpen) or na(W.tClose) or W.tClose <= W.tOpen ? na : 100.0 * (time_close - W.tOpen) / (W.tClose - W.tOpen)
+
+// Model invalidation: the HTF swing extreme (the C2 low/high) is taken
+if conf and M.alive
+    if (M.dir == 1 and low < M.swingExt) or (M.dir == -1 and high > M.swingExt)
+        M.alive := false
+        M.endNote := "The C2 " + word(M.dir, "low ", "high ") + fp(M.swingExt) + " was taken: the swing failed"
+        if alInval
+            evInval := M.endNote
+        if not na(W.bx)
+            box.set_right(W.bx, bar_index)
+        W := Win.new()
+
+// Formation liquidity taken?
+if conf and M.alive
+    if not na(M.liq1) and not M.liq1Hit
+        if not na(M.liq1Ln)
+            line.set_x2(M.liq1Ln, bar_index)
+        if (M.dir == 1 and high >= M.liq1) or (M.dir == -1 and low <= M.liq1)
+            M.liq1Hit := true
+    if not na(M.liq0) and not M.liq0Hit
+        if not na(M.liq0Ln)
+            line.set_x2(M.liq0Ln, bar_index)
+        if (M.dir == 1 and high >= M.liq0) or (M.dir == -1 and low <= M.liq0)
+            M.liq0Hit := true
+
+if conf and W.dir != 0 and bar_index >= W.bOpen
+    int dir = W.dir
+    if not na(W.bx)
+        box.set_right(W.bx, math.max(bar_index, W.bEst))
+    if not na(W.eqLn)
+        line.set_x2(W.eqLn, math.max(bar_index, W.bEst))
+    // Price reaches the T-Spot (the expected wick zone)
+    if not W.tapped and not na(W.tsLo)
+        if (dir == 1 and low <= W.tsHi) or (dir == -1 and high >= W.tsLo)
+            W.tapped := true
+            if alTs
+                evTs := "Price entered the T-Spot " + fp(W.tsLo) + "–" + fp(W.tsHi) + " (" + W.name + " " + htfN + "): watch for a " + word(dir, "bullish", "bearish") + " " + ltfN + " CISD"
+    // A body close beyond EQ: the candle is not respecting its expected half
+    if (dir == 1 and close < W.eq) or (dir == -1 and close > W.eq)
+        W.eqHeld := false
+        if not W.eqBroken
+            W.eqBroken := true
+            if alInval
+                evInval := "EQ " + fp(W.eq) + " broken by a " + ltfN + " body close inside the " + W.name + " candle: expansion in doubt"
+    else if W.eqBroken
+        W.eqHeld := true
+    // Protected swing of the wick taken → the wick had not formed
+    if W.wickDone and ((dir == 1 and low < W.prot) or (dir == -1 and high > W.prot))
+        W.wickDone := false
+        if alInval
+            evInval := "The wick's protected " + word(dir, "low ", "high ") + fp(W.prot) + " was taken: wait for a new IC-CISD"
+    // The wick CISD: a CISD in the bias direction that protects the candle's own extreme
+    Cisd c = dir == 1 ? newBull : newBear
+    if not na(c) and c.wick and not W.wickDone
+        W.wickDone := true
+        W.prot     := c.extreme
+        W.wickLvl  := c.level
+        W.wickBar  := bar_index
+        W.wickEl   := winEl
+        bool inTs = not na(W.tsLo) and c.extreme >= W.tsLo - buf * 4 and c.extreme <= W.tsHi + buf * 4
+        bool deep = not na(W.tsLo) and ((dir == 1 and c.extreme < W.tsLo) or (dir == -1 and c.extreme > W.tsHi))
+        if showTs and not na(W.tsLo)
+            c.dot := label.new(c.extremeBar, c.extreme, "●", style = dir == 1 ? label.style_label_up : label.style_label_down, color = color(na), textcolor = cCisd, size = size.tiny)
+        bool late = winEl > lateCut
+        string q = (c.speed <= fastBars ? "fast" : "slow") + (inTs ? ", in T-Spot" : deep ? word(dir, ", below EQ", ", above EQ") : word(dir, ", above T-Spot", ", below T-Spot"))
+        if alEntry
+            evEntry := W.name + " wick confirmed: " + word(dir, "bullish", "bearish") + " IC-CISD at " + fp(c.level) + " (" + q + ", " + str.tostring(math.round(winEl)) + "% of candle)" + (late ? " — LATE, prefer the next " + htfN + " candle" : "")
+        // ── Trade plan (one at a time)
+        if M.alive and not W.eqBroken and not late and (T.state == 0 or T.state == 3)
+            float entry = close
+            float swingStop = dir == 1 ? c.extreme - buf : c.extreme + buf
+            float mid = (c.legExt + c.extreme) / 2
+            bool  bodyOk = not na(c.bodyExt) and (dir == 1 ? c.bodyExt <= mid : c.bodyExt >= mid)
+            float bodyStop = dir == 1 ? c.bodyExt - buf : c.bodyExt + buf
+            bool  useBody = stopMode == "Body" ? bodyOk : stopMode == "Auto" ? bodyOk : false
+            float stop = useBody ? bodyStop : swingStop
+            float risk = math.abs(entry - stop)
+            if risk > 0 and (dir == 1 ? stop < entry : stop > entry)
+                // Liquidity targets beyond entry: formation liquidity, previous HTF extreme, PDH/PDL, PWH/PWL
+                array<float>  tv = array.new<float>()
+                array<string> tn = array.new<string>()
+                Htf pk = aH.done.size() > 0 ? aH.done.get(0) : na
+                if not na(M.liq1) and not M.liq1Hit
+                    tv.push(M.liq1)
+                    tn.push("C1 " + word(dir, "high", "low"))
+                if not na(M.liq0) and not M.liq0Hit
+                    tv.push(M.liq0)
+                    tn.push("C0 " + word(dir, "high", "low"))
+                if not na(pk)
+                    tv.push(dir == 1 ? pk.h : pk.l)
+                    tn.push("prev " + htfN + " " + word(dir, "high", "low"))
+                if not na(pdh)
+                    tv.push(dir == 1 ? pdh : pdl)
+                    tn.push(word(dir, "PDH", "PDL"))
+                if not na(pwh)
+                    tv.push(dir == 1 ? pwh : pwl)
+                    tn.push(word(dir, "PWH", "PWL"))
+                float best = na
+                string bestN = ""
+                if tv.size() > 0
+                    for i = 0 to tv.size() - 1
+                        float v = tv.get(i)
+                        bool beyond = dir == 1 ? v > entry + risk * 0.5 : v < entry - risk * 0.5
+                        if beyond and (na(best) or math.abs(v - entry) < math.abs(best - entry))
+                            best := v
+                            bestN := tn.get(i)
+                float run = na
+                if not na(M.p0) and not na(M.p1)
+                    for n in array.from(1.0, 2.0, 2.5, 4.0, 4.5)
+                        float y = M.p0 + (M.p0 - M.p1) * n
+                        if (dir == 1 and y > entry + risk * rMult) or (dir == -1 and y < entry - risk * rMult)
+                            run := y
+                            break
+                string ord = na(best) ? "Market (no liquidity target in range: use " + str.tostring(rMult) + "R)" :
+                     math.abs(best - entry) >= rMult * risk ? "Market ✓ (" + str.tostring(rMult) + "R fits before " + bestN + ")" :
+                     "Limit at " + fp((best + rMult * stop) / (1 + rMult)) + " for " + str.tostring(rMult) + "R to " + bestN + ", or wait for the next continuation"
+                // clear the previous trade drawing
+                line.delete(T.lE)
+                line.delete(T.lS)
+                line.delete(T.lT1)
+                line.delete(T.lT2)
+                label.delete(T.lbE)
+                label.delete(T.lbS)
+                label.delete(T.lbT1)
+                label.delete(T.lbT2)
+                T := Trade.new(dir = dir, entry = entry, stop = stop, stop0 = stop, stopType = useBody ? "body (beyond 50% of the opposing run)" : "swing" + (bodyOk ? "" : " (body stop not allowed by the 50% rule)"),
+                     risk = risk, t1 = entry + dir * rMult * risk, tLiq = best, tLiqName = bestN, tRun = run, order = ord, bEntry = bar_index, state = 1)
+                if showPlan
+                    int x2 = W.bEst
+                    T.lE  := line.new(bar_index, entry, x2, entry, color = color.new(cTxt, 20), width = 1)
+                    T.lS  := line.new(bar_index, stop, x2, stop, color = cBear, width = 1)
+                    T.lT1 := line.new(bar_index, T.t1, x2, T.t1, color = cBull, width = 1)
+                    T.lbE := label.new(x2, entry, word(dir, "Long ", "Short ") + fp(entry), style = label.style_label_left, color = color(na), textcolor = cTxt, size = size.tiny)
+                    T.lbS := label.new(x2, stop, "SL " + fp(stop), style = label.style_label_left, color = color(na), textcolor = cBear, size = size.tiny)
+                    T.lbT1 := label.new(x2, T.t1, str.tostring(rMult) + "R " + fp(T.t1), style = label.style_label_left, color = color(na), textcolor = cBull, size = size.tiny)
+                    float t2 = na(best) ? run : (dir == 1 ? math.max(best, nz(run, best)) : math.min(best, nz(run, best)))
+                    if not na(t2) and (dir == 1 ? t2 > T.t1 : t2 < T.t1)
+                        T.lT2 := line.new(bar_index, t2, x2, t2, color = color.new(cBull, 40), style = line.style_dashed)
+                        T.lbT2 := label.new(x2, t2, "runner " + fp(t2), style = label.style_label_left, color = color(na), textcolor = color.new(cBull, 20), size = size.tiny)
+        else if M.alive and late
+            W.note := "wick confirmed late (" + str.tostring(math.round(winEl)) + "% of the candle): wait for the next " + htfN + " candle"
+        else if M.alive and W.eqBroken
+            W.note := "wick CISD came after an EQ break: lower quality, no plan"
+
+// ── Trade management: targets, stop, break-even, add-ons, trailing (protected swings only)
+// Starts on the bar after entry (the entry is the close of the CISD bar).
+if conf and (T.state == 1 or T.state == 2) and bar_index > T.bEntry
+    int dir = T.dir
+    // stop
+    if (dir == 1 and low <= T.stop) or (dir == -1 and high >= T.stop)
+        T.state  := 3
+        T.result := T.stop == T.stop0 ? "stopped at " + fp(T.stop) + " (−1R)" : "stopped at the trailed stop " + fp(T.stop) + " (" + str.tostring(math.round(dir * (T.stop - T.entry) / T.risk, 2)) + "R)"
+        if alMgmt
+            evMgmt := "Trade closed: " + T.result
+    else
+        if T.state == 1 and ((dir == 1 and high >= T.t1) or (dir == -1 and low <= T.t1))
+            T.state := 2
+            if alMgmt
+                evMgmt := str.tostring(rMult) + "R reached at " + fp(T.t1) + ": take " + str.tostring(partPct) + "%; runner toward " + (na(T.tLiq) ? fp(T.tRun) : T.tLiqName + " " + fp(T.tLiq))
+        float fin = na(T.tLiq) ? T.tRun : (dir == 1 ? math.max(T.tLiq, nz(T.tRun, T.tLiq)) : math.min(T.tLiq, nz(T.tRun, T.tLiq)))
+        if T.state == 2 and not na(fin) and ((dir == 1 and high >= fin) or (dir == -1 and low <= fin))
+            T.state  := 3
+            T.result := "runner target " + fp(fin) + " reached (" + str.tostring(math.round(dir * (fin - T.entry) / T.risk, 1)) + "R)"
+            if alMgmt
+                evMgmt := "Trade complete: " + T.result
+        // a new protected swing in the trade's direction: add-on and (only after a new HTF wick) trailing
+        Cisd c = dir == 1 ? newBull : newBear
+        if T.state != 3 and not na(c) and bar_index > T.bEntry
+            T.adds += 1
+            if (dir == 1 and c.extreme >= T.entry) or (dir == -1 and c.extreme <= T.entry)
+                T.beOk := true
+            bool newWick = c.wick and W.dir == dir and W.bOpen > T.bEntry
+            if newWick and ((dir == 1 and c.extreme - buf > T.stop) or (dir == -1 and c.extreme + buf < T.stop))
+                T.stop := dir == 1 ? c.extreme - buf : c.extreme + buf
+                if not na(T.lS)
+                    line.set_y1(T.lS, T.stop)
+                    line.set_y2(T.lS, T.stop)
+                    label.set_y(T.lbS, T.stop)
+                    label.set_text(T.lbS, "SL " + fp(T.stop) + " (trailed)")
+            if alMgmt
+                evMgmt := (newWick ? "New " + htfN + " wick confirmed: trail stop to " + fp(T.stop) : "New protected " + word(dir, "low ", "high ") + fp(c.extreme) + ": add-on opportunity") + (T.beOk ? " · break-even allowed" : "")
+    if not na(T.lE) and T.state != 3
+        int x2 = math.max(bar_index + 2, nz(W.bEst, bar_index + 2))
+        line.set_x2(T.lE, x2)
+        line.set_x2(T.lS, x2)
+        line.set_x2(T.lT1, x2)
+        label.set_x(T.lbE, x2)
+        label.set_x(T.lbS, x2)
+        label.set_x(T.lbT1, x2)
+        if not na(T.lT2)
+            line.set_x2(T.lT2, x2)
+            label.set_x(T.lbT2, x2)
+
+// ════════════════════════════════════════════════════════════════════════════════
+// M1 · LIVE HTF CANDLES TO THE RIGHT OF PRICE, CURRENT HTF OPEN
+// ════════════════════════════════════════════════════════════════════════════════
+var array<box>   hcBoxes = array.new<box>()
+var array<line>  hcLines = array.new<line>()
+var array<label> hcLbls  = array.new<label>()
+var line  curOpenLn = na
+var label curOpenLb = na
+
+stageTag(Htf c) =>
+    string k = c.kind
+    k == "bullC2" or k == "bearC2" ? "C2" + arrow(kindDir(k)) : k == "bullC3" or k == "bearC3" ? "C3" + arrow(kindDir(k)) : k == "bullCont" or k == "bearCont" ? "exp" + arrow(kindDir(k)) : k == "inside" ? "in" : ""
+
+if modelOn and barstate.islast
+    for b in hcBoxes
+        box.delete(b)
+    for l in hcLines
+        line.delete(l)
+    for l in hcLbls
+        label.delete(l)
+    hcBoxes.clear()
+    hcLines.clear()
+    hcLbls.clear()
+    if showHtfC
+        int n = math.min(htfCount - 1, aH.done.size())
+        for i = 0 to n
+            Htf c = i == n ? aH.cur : aH.done.get(n - 1 - i)
+            int x = bar_index + htfOffset + i * 3
+            color col = c.c >= c.o ? cBull : cBear
+            hcLines.push(line.new(x, c.h, x, c.l, color = col, width = 1))
+            hcBoxes.push(box.new(x - 1, math.max(c.o, c.c), x + 1, math.min(c.o, c.c), border_color = col, bgcolor = color.new(col, i == n ? 70 : 40)))
+            string tag = i == n ? "now" : stageTag(c)
+            hcLbls.push(label.new(x, c.l, fmtTime(c.tOpen) + (tag != "" ? "\n" + tag : ""), style = label.style_label_up, color = color(na), textcolor = cNeu, size = size.tiny))
+    line.delete(curOpenLn)
+    label.delete(curOpenLb)
+    if showOpen
+        curOpenLn := line.new(aH.cur.bOpen, aH.cur.o, bar_index + htfOffset - 2, aH.cur.o, color = color.new(cNeu, 30), style = line.style_dashed)
+        curOpenLb := label.new(bar_index + htfOffset - 2, aH.cur.o, htfN + " open", style = label.style_label_right, color = color(na), textcolor = color.new(cNeu, 20), size = size.tiny)
+
+// ════════════════════════════════════════════════════════════════════════════════
+// M11 · ALERTS (one combined message per bar; each part follows its toggle)
+// ════════════════════════════════════════════════════════════════════════════════
+string pre = tkr + " " + pair + " · "
+array<string> evs = array.new<string>()
+for e in array.from(evClose, evRaid, evEarly, evTs, evEntry, evMgmt, evInval)
+    if e != ""
+        evs.push(e)
+if evs.size() > 0
+    lastEvt  := evs.get(evs.size() - 1)
+    lastEvtT := time
+    alert(pre + array.join(evs, " | "), alert.freq_once_per_bar_close)
+
+// Fixed-text alerts for users who prefer one alert per event type ("Any alert() function call" gives the full text).
+alertcondition(evEntry != "", "AIM FM · Wick CISD (entry)", "{{ticker}} AIM Fractal Model: the HTF wick is confirmed (IC-CISD). Continuation entry per the plan.")
+alertcondition(evClose != "", "AIM FM · C2 / C3 closure", "{{ticker}} AIM Fractal Model: an HTF candle closed as C2 or C3. Check the panel for CISD validation.")
+alertcondition(evRaid  != "", "AIM FM · HTF raid", "{{ticker}} AIM Fractal Model: the forming HTF candle took the previous candle's high or low (potential C2).")
+alertcondition(evEarly != "", "AIM FM · Early C2 CISD", "{{ticker}} AIM Fractal Model: early C2 CISD inside the forming HTF candle.")
+alertcondition(evTs    != "", "AIM FM · T-Spot entered", "{{ticker}} AIM Fractal Model: price entered the T-Spot. Watch for the CISD that confirms the wick.")
+alertcondition(evInval != "", "AIM FM · Invalidation", "{{ticker}} AIM Fractal Model: invalidation (EQ, protected swing or bias flip).")
+
+// ════════════════════════════════════════════════════════════════════════════════
+// M10 · STATUS PANEL: PHASE, STAGE, WHAT TO WAIT FOR, KEY TIMES, INVALIDATION, PLAN
+// ════════════════════════════════════════════════════════════════════════════════
+var table panel = table.new(panelPos == "Top right" ? position.top_right : panelPos == "Bottom right" ? position.bottom_right : panelPos == "Top left" ? position.top_left : position.bottom_left,
+     2, 16, bgcolor = color.new(color.white, 8), border_color = color.new(cNeu, 70), border_width = 1, frame_color = color.new(cNeu, 50), frame_width = 1)
+
+string tsz = panelTxt == "Tiny" ? size.tiny : panelTxt == "Normal" ? size.normal : size.small
+
+sessionInfo() =>
+    float hm = hour(time, tz) + minute(time, tz) / 60.0
+    string s = hm >= 18 or hm < 0 ? "Asia" : hm < 2 ? "Asia (late)" : hm < 5 ? "London" : hm < 8 ? "Pre-New York" : hm < 11 ? "New York AM" : hm < 13.5 ? "New York lunch" : hm < 16 ? "New York PM" : "After hours"
+    string c = s == "Asia" or s == "Asia (late)" ? "confirm with a 1H CISD or a 4H closure" : s == "London" ? "confirm with a 15m/30m CISD or a 4H closure" :
+         s == "New York AM" or s == "New York PM" ? "confirm with a 5m/15m CISD or a 1H closure" : s == "New York lunch" ? "low quality: let the PM session set up" : "wait for the next session"
+    [s, c]
+
+row(int r, string k, string v, color vc) =>
+    table.cell(panel, 0, r, k, text_color = color.new(cTxt, 20), text_size = tsz, text_halign = text.align_left, text_valign = text.align_top)
+    table.cell(panel, 1, r, v, text_color = vc, text_size = tsz, text_halign = text.align_left, text_valign = text.align_top)
+
+if showPanel and barstate.islast
+    table.clear(panel, 0, 0, 1, 15)
+    Htf  p1   = aH.done.size() > 0 ? aH.done.get(0) : na
+    int  left = na(aH.cur.tClose) ? na : aH.cur.tClose - nowT
+    float el  = na(aH.cur.tClose) or aH.cur.tClose <= aH.cur.tOpen ? na : math.min(100, 100.0 * (nowT - aH.cur.tOpen) / (aH.cur.tClose - aH.cur.tOpen))
+    int  tHalf = na(aH.cur.tClose) ? na : aH.cur.tOpen + int((aH.cur.tClose - aH.cur.tOpen) * 0.5)
+    int  tLate = na(aH.cur.tClose) ? na : aH.cur.tOpen + int((aH.cur.tClose - aH.cur.tOpen) * lateCut / 100)
+    string elTxt = na(el) ? "" : str.tostring(math.round(el)) + "% of the candle used"
+
+    string stage = ""
+    string wait  = ""
+    string inval = ""
+    string plan  = ""
+    string mgmt  = ""
+    string phase = phaseClose
+    color  stCol = cTxt
+
+    if not modelOn
+        stage := "Pick a chart timeframe below the HTF (" + htfN + "). Auto pairs: 1m→15m, 5m→1H, 15m→4H, 1H→D."
+    else if M.alive and W.dir == M.dir and W.dir != 0
+        int    dir  = W.dir
+        string side = word(dir, "bullish", "bearish")
+        string wk   = word(dir, "low (lower wick)", "high (upper wick)")
+        string ts   = na(W.tsLo) ? "no T-Spot (" + W.note + ")" : "T-Spot " + fp(W.tsLo) + "–" + fp(W.tsHi)
+        bool   inTs = not na(W.tsLo) and close >= W.tsLo and close <= W.tsHi
+        stCol := dirCol(dir)
+        // live phase inside the expansion candle
+        bool againstOpen = dir == 1 ? close < W.o : close > W.o
+        phase := W.wickDone ? (againstOpen ? "Retracement after the wick (protected " + fp(W.prot) + " must hold)" : "Expansion: " + W.name + " body forming " + arrow(dir)) :
+             againstOpen ? "Retracement: " + W.name + " wick forming" : "Expansion setup: wick not confirmed yet"
+        if T.state == 1 or T.state == 2
+            stage := "In a " + side + " trade from " + fp(T.entry) + (T.state == 2 ? " · " + str.tostring(rMult) + "R taken, runner on" : "")
+            wait  := "Next: " + (T.state == 1 ? str.tostring(rMult) + "R at " + fp(T.t1) : "runner to " + (na(T.tLiq) ? fp(T.tRun) : T.tLiqName + " " + fp(T.tLiq))) + " · time exit option at the " + htfN + " close " + fmtTime(W.tClose)
+        else if W.wickDone
+            bool lateW = W.wickEl > lateCut
+            stage := W.name + " " + htfN + ": wick formed ✓ (IC-CISD " + fp(W.wickLvl) + ", protected " + word(dir, "low ", "high ") + fp(W.prot) + ")"
+            wait  := lateW ? "Wick came late (" + str.tostring(math.round(W.wickEl)) + "%): skip this candle, wait for the next " + htfN + " candle's wick." :
+                 T.state == 3 ? "Trade done (" + T.result + "). A new continuation (new protected " + word(dir, "low", "high") + ") can be traded while time and range remain." :
+                 "Continuation entry is valid while the protected " + word(dir, "low", "high") + " holds and the candle is in its first half."
+        else if W.eqBroken and not W.eqHeld
+            stage := W.name + ": EQ " + fp(W.eq) + " lost on a body close — expansion in doubt"
+            stCol := cLiq
+            wait  := "If the " + htfN + " candle closes back " + word(dir, "above", "below") + " EQ by " + fmtTime(W.tClose) + " it was a deep wick; if it closes beyond EQ the bias is invalidated → only trade an opposing setup."
+        else if W.tapped or inTs
+            stage := W.name + " " + htfN + ": price reached the " + ts + " — the " + wk + " may be forming"
+            string ancT = dir == 1 ? (na(tBull.anc) ? "" : fp(tBull.anc)) : (na(tBear.anc) ? "" : fp(tBear.anc))
+            string extT = dir == 1 ? fp(tBull.ext) : fp(tBear.ext)
+            wait  := ancT != "" ? "A " + side + " CISD: a " + ltfN + " close " + word(dir, "above ", "below ") + ancT + " (open of the " + word(dir, "down", "up") + "-close series into " + extT + "). That confirms the wick (IC-CISD)." :
+                 "A " + word(dir, "down", "up") + "-close series into a POI (FVG / short-term " + word(dir, "low", "high") + ") and then a " + ltfN + " close back through its opening price."
+        else
+            stage := W.name + " " + htfN + " candle open at " + fp(W.o) + " — let the wick form first"
+            wait  := "Retrace into the " + ts + " (expected " + wk + " zone), then a " + side + " " + ltfN + " CISD. Do not enter before the wick forms." +
+                 ((dir == 1 ? close > W.o + (W.o - nz(W.tsLo, W.o)) : close < W.o - (nz(W.tsHi, W.o) - W.o)) ? " Price is expanding without a retrace: don't chase — wait for a continuation or the next candle." : "")
+        if not na(el) and el > lateCut and not W.wickDone
+            wait += " (" + str.tostring(math.round(el)) + "% of the candle used: too late for this candle)"
+        inval := "Bias is wrong if a " + htfN + " close lands " + word(dir, "below", "above") + " EQ " + fp(W.eq) + ", the C2 " + word(dir, "low ", "high ") + fp(M.swingExt) + " is taken, or an opposing C2 with CISD forms."
+        if M.expCount >= 3 or math.abs(expRun) >= 3
+            phase += " · 3+ expansion candles: new phase likely, reduce targets"
+    else if M.alive
+        stage := "Model " + word(M.dir, "bullish", "bearish") + " but expansion paused"
+        stCol := dirCol(M.dir)
+        wait  := (W.note != "" ? W.note + ". " : "") + "Wait for a new " + htfN + " closure: continuation beyond " + (na(p1) ? "—" : fp(M.dir == 1 ? p1.h : p1.l)) + ", or a fresh C2 at a POI."
+        inval := "The model ends if the C2 " + word(M.dir, "low ", "high ") + fp(M.swingExt) + " is taken or an opposing C2 with CISD forms."
+        phase := insideRun > 0 ? "Consolidation: avoid trading inside the range; wait for a raid of one side + CISD, or a breakout" : phase
+    else
+        // No active model: look for the raid that starts a C2, or a possible C3
+        bool rb = rBull.on
+        bool rs = rBear.on
+        if rb or rs
+            bool bullSide = rb and (not rs or rBull.bar >= rBear.bar)
+            Raid rr = bullSide ? rBull : rBear
+            int  dir = bullSide ? 1 : -1
+            stCol := dirCol(dir)
+            stage := "HTF raid: the " + htfN + " candle took the previous " + word(dir, "low ", "high ") + fp(rr.lvl) + " → potential " + word(dir, "bullish", "bearish") + " C2"
+            wait  := rr.fired ? "Early C2 CISD ✓ at " + fp(rr.firedLvl) + ". Now the " + htfN + " candle must CLOSE back " + word(dir, "above ", "below ") + fp(rr.lvl) + " at " + fmtTime(aH.cur.tClose) + " to confirm the C2." :
+                 "1) A " + ltfN + " close " + word(dir, "above ", "below ") + (na(rr.anc) ? "the opening price of the series into the " + word(dir, "low", "high") : fp(rr.anc) + " (open of the series into " + fp(rr.ext) + ")") +
+                 ", and 2) the " + htfN + " candle closing back " + word(dir, "above ", "below ") + fp(rr.lvl) + " at " + fmtTime(aH.cur.tClose) + "."
+            inval := "A close " + word(dir, "below ", "above ") + fp(rr.lvl) + " is a continuation closure (no C2); then watch the next candle for a C3 closure."
+            phase := "Manipulation: liquidity raid in progress"
+        else if not na(p1) and (lastCloseKind == "bearCont" or lastCloseKind == "bullCont") and aH.done.size() >= 2
+            int dir = lastCloseKind == "bearCont" ? 1 : -1
+            stage := "Last " + htfN + " candle closed beyond the previous " + word(dir, "low", "high") + ": if this was a failed C2 at a POI, a C3 can still form"
+            wait  := "This candle must NOT take " + fp(dir == 1 ? p1.l : p1.h) + " and must close " + word(dir, "above ", "below ") + fp(dir == 1 ? math.max(p1.o, p1.c) : math.min(p1.o, p1.c)) +
+                 " (its body) at " + fmtTime(aH.cur.tClose) + ", with a " + ltfN + " CISD. Otherwise the move is continuing."
+            inval := "A trade through " + fp(dir == 1 ? p1.l : p1.h) + " restarts the search (watch for a C2 on the next raid)."
+        else
+            stage := "No active model"
+            wait  := na(p1) ? "Collecting HTF candles…" : "A raid of the previous " + htfN + " high " + fp(p1.h) + " or low " + fp(p1.l) + " at a POI, then a close back inside with a " + ltfN + " CISD (C2)."
+            inval := M.endNote != "" ? "Last model ended: " + M.endNote : ""
+        if lastClose != ""
+            wait += "\nLast closure: " + lastClose
+
+    // trade rows
+    if T.state == 1 or T.state == 2
+        plan := word(T.dir, "Long ", "Short ") + fp(T.entry) + " · SL " + fp(T.stop) + " (" + T.stopType + ")\n" + str.tostring(rMult) + "R " + fp(T.t1) +
+             (na(T.tLiq) ? "" : " · " + T.tLiqName + " " + fp(T.tLiq)) + (na(T.tRun) ? "" : " · projection " + fp(T.tRun)) + "\nOrder: " + T.order
+        mgmt := "Take " + str.tostring(partPct) + "% at " + str.tostring(rMult) + "R; runner to liquidity/projection. Trail only to protected swings formed after the next " + htfN +
+             " wick" + (T.beOk ? " · break-even allowed (protected swing at entry)" : "") + (T.adds > 0 ? " · " + str.tostring(T.adds) + " add-on signal(s)" : "") +
+             " · time exit at " + fmtTime(na(W.tClose) ? aH.cur.tClose : W.tClose) + (adrUsed >= 100 ? " · ADR used up: take profits" : "")
+    else if T.state == 3
+        plan := "Last trade: " + word(T.dir, "long ", "short ") + fp(T.entry) + " → " + T.result
+    else if M.alive
+        plan := "Plan when the wick confirms: market entry on the CISD close, stop beyond its protected " + word(M.dir, "low", "high") + " (body stop only if beyond 50% of the opposing run), first target " + str.tostring(rMult) + "R."
+
+    string tline = na(left) ? "" : "⏱ " + fmtDur(left) + " left · " + elTxt + "\n50% at " + fmtTime(tHalf) + " · " + str.tostring(math.round(lateCut)) + "% at " + fmtTime(tLate) + " · close " + fmtTime(aH.cur.tClose)
+
+    // bias / alignment
+    string bTxt = not biasOn ? "off" : tfName(biasTf) + ": " + biasNote + (na(biasEq) ? "" : " · EQ " + fp(biasEq) + (biasDir != 0 ? (biasEqBad ? " ✗ broken today" : " ✓ respected") : ""))
+    string mTxt = M.alive ? word(M.dir, "Bullish ", "Bearish ") + M.kind + " model" + (M.ideal ? " · ideal formation" : "") + " · POI: " + M.poi + (M.smt ? " · SMT ✓" : "") + (M.psp ? " · PSP ✓" : "") + (M.legNote != "" ? "\nProjections: " + M.legNote : "") : "no active model" + (M.endNote != "" ? " (" + M.endNote + ")" : "")
+    string aTxt = not biasOn ? "" : biasDir == 0 or not M.alive ? "—" : biasDir == M.dir ? "aligned " + arrow(biasDir) + " (" + tfName(biasTf) + " and " + htfN + ")" : "conflict: " + tfName(biasTf) + " " + arrow(biasDir) + " vs " + htfN + " " + arrow(M.dir) + " → smaller targets or stand aside"
+    string lv = (na(adr) ? "" : "ADR " + fp(adr) + " · used " + str.tostring(math.round(adrUsed)) + "%") + (na(pdh) ? "" : "\nPDH " + fp(pdh) + " · PDL " + fp(pdl)) + (na(pwh) ? "" : " · PWH " + fp(pwh) + " · PWL " + fp(pwl))
+    [sess, sessTip] = sessionInfo()
+
+    int r = 0
+    table.cell(panel, 0, r, "AIM Fractal Model · " + pair, text_color = cTxt, text_size = tsz, text_halign = text.align_left)
+    table.cell(panel, 1, r, tline, text_color = cTxt, text_size = tsz, text_halign = text.align_left)
+    r += 1
+    if panelMode == "Full"
+        row(r, "Bias", bTxt, biasDir == 1 ? cBull : biasDir == -1 ? cBear : cTxt)
+        r += 1
+        row(r, "Model", mTxt, M.alive ? dirCol(M.dir) : cTxt)
+        r += 1
+        if aTxt != ""
+            row(r, "Alignment", aTxt, cTxt)
+            r += 1
+    row(r, "Phase", phase, cTxt)
+    r += 1
+    row(r, "Now", stage, stCol)
+    r += 1
+    row(r, "Waiting for", wait, cTxt)
+    r += 1
+    if inval != "" and panelMode == "Full"
+        row(r, "Invalidation", inval, color.new(cBear, 10))
+        r += 1
+    if plan != ""
+        row(r, "Trade", plan, cTxt)
+        r += 1
+    if mgmt != "" and panelMode == "Full"
+        row(r, "Manage", mgmt, cTxt)
+        r += 1
+    if panelMode == "Full"
+        if lv != ""
+            row(r, "Levels", lv, cTxt)
+            r += 1
+        if intraday
+            row(r, "Session", sess + ": " + sessTip, cTxt)
+            r += 1
+        if lastEvt != ""
+            row(r, "Last event", fmtTime(lastEvtT) + " " + lastEvt, color.new(cTxt, 20))
+            r += 1
